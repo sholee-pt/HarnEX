@@ -2,6 +2,7 @@
 
 | Version | Plan | Manifest | Transaction | Main change or patch |
 | :---: | :---: | :---: | :---: | --- |
+| [`v0.40.1‑beta`](#harnex-v0401-beta) | Schema&nbsp;3 | Schema&nbsp;7 | Schema&nbsp;2 | Support larger Linux installations and improve retrieval setup |
 | [`v0.40.0‑beta`](#harnex-v0400-beta) | Schema&nbsp;3 | Schema&nbsp;7 | Schema&nbsp;2 | Preserve concurrent edits, recover installation state and confirm external search scope |
 | [`v0.39.0‑beta`](#harnex-v0390-beta) | Schema&nbsp;3 | Schema&nbsp;7 | Schema&nbsp;2 | Protect recovery, project boundaries and independent platform updates |
 | [`v0.38.0‑beta`](#harnex-v0380-beta) | Schema&nbsp;3 | Schema&nbsp;7 | Schema&nbsp;2 | Use official Codex releases on Windows and isolate hook checks |
@@ -112,6 +113,13 @@
 | [`v0.2.1‑beta`](#harness-for-codex-v021-beta) | Schema&nbsp;1 | Schema&nbsp;2 | None | True no-op updates, complete action-map checks, CI and fixture dry-run corrections |
 | [`v0.2.0‑beta`](#harness-for-codex-v020-beta) | Schema&nbsp;1 | Schema&nbsp;2 | None | JSON proposal, no-write dry-run, guarded deterministic apply, instruction precedence |
 | [`v0.1.0‑beta`](#harness-for-codex-v010-beta) | Direct&nbsp;generation | Schema&nbsp;1 | None | Project-adaptive agents and skills, native Codex paths, initial ownership manifest |
+
+## HarnEX v0.40.1-beta
+
+- Allow fresh Miniforge installations with over 50,000 runtime files while retaining the 16 MiB inventory limit and ownership checks.
+- Stop late Codex integration if a dedicated runtime has lost its ownership reference.
+- Limit concurrent Graft downloads and identify missing Linux build tools when preparing native parsers.
+- Verify interpreter selection even when Conda corrects a competing PATH entry itself.
 
 ## HarnEX v0.40.0-beta
 

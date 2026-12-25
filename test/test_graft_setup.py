@@ -99,6 +99,17 @@ class GraftSetupTests(unittest.TestCase):
             setup._extract(archive, self.home / 'output', self.name)
         self.assertFalse((self.home / 'escaped').exists())
 
+    def test_npm_limits_parallel_fetches_and_reports_missing_native_build_tools(self):
+        """Keep npm local and make missing build prerequisites actionable."""
+        with mock.patch.object(setup.subprocess, 'Popen') as start, mock.patch.object(setup.shutil, 'which', return_value=None):
+            start.return_value.__enter__.return_value.wait.return_value = 1
+            with self.assertRaisesRegex(ValueError, 'make, g\\+\\+'):
+                self.original_install(self.home / 'runtime/node/bin/node', self.home / 'runtime/package', '0.18.0', self.home / 'log')
+        env = start.call_args.kwargs['env']
+        self.assertEqual(env['npm_config_python'], setup.sys.executable)
+        self.assertEqual(env['npm_config_maxsockets'], '4')
+        self.assertEqual(env['npm_config_fetch_retries'], '2')
+
     def test_npm_timeout_terminates_process_group(self):
         process = mock.MagicMock(pid=1234)
         process.wait.side_effect = [subprocess.TimeoutExpired('npm', 180), 0]

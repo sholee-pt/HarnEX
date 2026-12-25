@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import platform
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -77,7 +78,8 @@ def _install(node, prefix, version, log):
                npm_config_cache=str(prefix.parent.parent / 'npm-cache'), npm_config_userconfig=str(user_config),
                npm_config_globalconfig=str(global_config), npm_config_registry='https://registry.npmjs.org/',
                npm_config_devdir=str(prefix.parent.parent / 'node-gyp'), npm_config_nodedir=str(node.parent.parent),
-               npm_config_fetch_retries='1', npm_config_fetch_timeout='30000')
+               npm_config_python=sys.executable, npm_config_maxsockets='4', npm_config_fetch_retries='2',
+               npm_config_fetch_retry_mintimeout='2000', npm_config_fetch_timeout='60000')
     arguments = [str(node), str(npm), 'install', '--prefix', str(prefix), '--no-audit', '--no-fund',
                  '--no-update-notifier', '--save-exact', '@nanonets/graft@' + version]
     def terminate(signum, frame):
@@ -98,6 +100,10 @@ def _install(node, prefix, version, log):
                 process.wait()
                 raise
             if result:
+                missing = [name for name in ('make', 'g++') if not shutil.which(name, path=env['PATH'])]
+                if missing:
+                    raise ValueError('Graft dependency preparation failed. Native parsers may need these missing build tools: '
+                                     + ', '.join(missing) + '. Details: ' + str(log))
                 raise ValueError('Graft dependency preparation failed; details: ' + str(log))
     finally:
         signal.signal(signal.SIGTERM, previous)

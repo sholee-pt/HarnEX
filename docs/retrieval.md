@@ -18,10 +18,13 @@ harnex graft query "where is request routing selected" --project /path/to/projec
 The first preparation downloads an official Node 22 Linux archive, verifies its
 published SHA-256 and installs the reviewed `@nanonets/graft@0.18.0` package into
 user-local storage. Other projects reuse this runtime without another download.
-No sudo, global npm installation, system PATH or Conda environment change is
-required. First setup needs access to nodejs.org and registry.npmjs.org and can
-take several minutes; progress includes elapsed time and npm details go to a
-local log on failure. A failed dependency setup does not fail an otherwise
+HarnEX does not install system build tools or change the global npm installation.
+On minimal Linux systems, native parsers such as the Kotlin parser can require
+`make` and a C++ compiler (`g++`). Have those tools available on PATH if a
+parser needs compilation. The installer uses the HarnEX Python environment.
+First setup needs access to nodejs.org and registry.npmjs.org and can take
+several minutes. Progress includes elapsed time and npm writes a local
+log on failure. A failed dependency setup does not fail an otherwise
 successful project configuration. Retry without a package path:
 
 ```bash

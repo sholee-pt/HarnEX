@@ -72,6 +72,58 @@ class CodexIntegrationTests(unittest.TestCase):
             integration.install(self.data, self.src, registry=self.registry)
         prepare.assert_called_once_with(self.data, runtime)
 
+    def test_late_integration_refuses_missing_runtime_reference_with_either_owner_file(self):
+        """Neither Linux nor Windows may bypass the inventory for a dedicated prefix."""
+        from harness_cli import auto_relay, footprint
+        runtime = self.root / 'custom runtime.retry.1234'
+        prefix = runtime / 'envs/harness'
+        (prefix / 'bin').mkdir(parents=True)
+        state = dist.installed_status(self.data)
+        for marker in (runtime / footprint.MARKER, runtime / footprint.RECEIPT):
+            marker.write_bytes(b'preserve')
+            for python in (prefix / 'python.exe', prefix / 'bin/python3.11', prefix / 'bin/../bin/python'):
+                with self.subTest(marker=marker.name, python=python), \
+                        mock.patch.object(dist, 'installed_status', return_value={**state, 'python': str(python)}), \
+                        mock.patch.object(auto_relay, 'dependency', side_effect=AssertionError('Untracked install')), \
+                        self.assertRaisesRegex(ValueError, 'missing runtime.json'):
+                    integration.install(self.data, self.src, registry=self.registry)
+            self.assertEqual(marker.read_bytes(), b'preserve')
+            marker.unlink()
+        self.assertFalse((self.data / 'runtime.json').exists())
+
+    def test_late_integration_checks_running_prefix_and_pending_transport(self):
+        """Check both the current environment and unfinished tool-side records."""
+        from harness_cli import auto_relay, footprint
+        runtime = self.root / 'managed'
+        runtime.mkdir()
+        with mock.patch.object(sys, 'prefix', str(runtime / 'envs/harness')), \
+                mock.patch.object(auto_relay, 'dependency', side_effect=AssertionError('Untracked install')):
+            for marker in (runtime / footprint.RECEIPT, self.data / footprint.TRANSPORT,
+                           self.data / footprint.PENDING_TRANSPORT, self.data / dist.RUNTIME_ACTIVATION):
+                marker.write_bytes(b'preserve')
+                with self.subTest(marker=marker.name), self.assertRaisesRegex(ValueError, 'missing runtime.json'):
+                    integration.install(self.data, self.src, registry=self.registry)
+                self.assertEqual(marker.read_bytes(), b'preserve')
+                marker.unlink()
+
+    def test_late_integration_preserves_external_conda_behavior(self):
+        """An environment name or an unrelated sibling marker cannot establish ownership."""
+        from harness_cli import auto_relay, footprint
+        unrelated = self.root / 'tool-runtime'
+        unrelated.mkdir()
+        (unrelated / footprint.MARKER).write_bytes(b'unrelated')
+        prefix = self.root / 'external conda/envs/harness'
+        state = dist.installed_status(self.data)
+        for python in (prefix / 'python.exe', prefix / 'bin/python3.11'):
+            with self.subTest(python=python), mock.patch.object(sys, 'prefix', str(prefix)), \
+                    mock.patch.object(sys, 'executable', str(python)), \
+                    mock.patch.object(dist, 'installed_status', return_value={**state, 'python': str(python)}), \
+                    mock.patch.object(auto_relay, 'dependency', side_effect=ValueError('external Conda')) as dependency, \
+                    self.assertRaisesRegex(ValueError, 'external Conda'):
+                integration.install(self.data, self.src, registry=self.registry)
+            dependency.assert_called_once_with(install=True)
+        self.assertEqual((unrelated / footprint.MARKER).read_bytes(), b'unrelated')
+
     def test_unknown_executable_cannot_shadow_managed_codex(self):
         """Refuse a preexisting command even if its extension differs from our wrapper."""
         from harness_cli import auto_relay, official_codex

@@ -209,6 +209,27 @@ def removal_files(data_root):
     return files
 
 
+def _check_unmanaged_transport(root, python):
+    """Refuse untracked installs when a dedicated runtime has lost its reference."""
+    from . import footprint
+    evidence = [root / name for name in (dist.RUNTIME_ACTIVATION, footprint.TRANSPORT, footprint.PENDING_TRANSPORT)]
+    # A moved mount or interpreter symlink can leave different lexical paths
+    # for the installed launcher and the Python process that would invoke pip.
+    prefixes = {Path(sys.prefix)}
+    for executable in (Path(python), Path(sys.executable)):
+        for path in (executable, executable.resolve()):
+            prefixes.add(path.parent.parent if path.parent.name.casefold() == 'bin' else path.parent)
+    for prefix in prefixes | {path.resolve() for path in prefixes}:
+        if prefix.name.casefold() == 'harness' and prefix.parent.name.casefold() == 'envs':
+            evidence.extend(prefix.parent.parent / name for name in (footprint.MARKER, footprint.RECEIPT))
+    for path in evidence:
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            continue
+        raise ValueError('Dedicated runtime is missing runtime.json; inspect its ownership records before adding Codex integration. Files preserved.')
+
+
 def _official_install(root, state, previous, mode, profiles, home, *, registry=None):
     """Register the official adapter and retain the previous integration for safe migration."""
     from . import official_codex, auto_relay
@@ -229,6 +250,7 @@ def _official_install(root, state, previous, mode, profiles, home, *, registry=N
             raise ValueError('Invalid runtime ownership reference; files preserved')
         prepare_transport(root, Path(runtime))
     else:
+        _check_unmanaged_transport(root, state['python'])
         auto_relay.dependency(install=True)
     if official_codex.read(root) is None:
         from .presentation import Progress

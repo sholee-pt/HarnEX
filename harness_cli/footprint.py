@@ -22,6 +22,8 @@ from .shell import _replace_profile
 
 MARKER = '.harness-runtime-owner'
 RECEIPT = '.harness-runtime-files.json'
+# A cold Linux installation includes Miniforge's own environment and package cache.
+MAX_RUNTIME_FILES = 100000
 TRANSPORT = 'runtime-transport.json'
 PENDING_TRANSPORT = '.runtime-transport.pending.json'
 TRANSPORT_DIRS = ('websockets', 'websockets-15.0.1.dist-info')
@@ -140,6 +142,8 @@ def record(root: Path, data_root: Path, *, attach: bool = True, fresh: bool = Fa
                 path = parent / name
                 if path.is_symlink():
                     files[path.relative_to(root).as_posix()] = _entry(path)
+                    if len(files) > MAX_RUNTIME_FILES:
+                        raise ValueError('Runtime receipt exceeds the supported file count')
                     dirs.remove(name)
                 else:
                     dist._storage_path(path)
@@ -147,7 +151,7 @@ def record(root: Path, data_root: Path, *, attach: bool = True, fresh: bool = Fa
             for name in names:
                 path = parent / name
                 files[path.relative_to(root).as_posix()] = _entry(path)
-                if len(files) > 50000:
+                if len(files) > MAX_RUNTIME_FILES:
                     raise ValueError('Runtime receipt exceeds the supported file count')
         value = {'schema': 1, 'root': str(root), 'dataRoot': str(data_root),
                  'files': files, 'directories': directories,

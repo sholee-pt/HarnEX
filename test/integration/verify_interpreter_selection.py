@@ -34,9 +34,12 @@ def verify():
         if result.returncode:
             raise AssertionError(result.stdout[-4000:] + result.stderr[-4000:])
         return result.stdout
+    competing = shutil.which('python', path=environment['PATH'])
+    assert competing and Path(competing).parent.resolve() == base_bin.resolve(), 'Fixture needs competing Python first on PATH'
     legacy = json.loads(run([conda, 'run', '--no-capture-output', '--prefix', target, 'python', '-B', '-c', probe]).strip())
     exact = json.loads(run([conda, 'run', '--no-capture-output', '--prefix', target, sys.executable, '-B', '-c', probe]).strip())
-    assert Path(legacy['prefix']).resolve() != target.resolve(), 'Fixture did not reproduce PATH selection failure'
+    # Conda can repair PATH when it activates the same prefix again.
+    mismatch = Path(legacy['prefix']).resolve() != target.resolve()
     assert Path(exact['prefix']).resolve() == target.resolve(), exact
     with tempfile.TemporaryDirectory(prefix='harness-interpreter-install-') as directory:
         # The source installer receives the resolved native path. Use that same
@@ -57,7 +60,8 @@ def verify():
         assert after['python'] == before['python'] == str(Path(sys.executable).resolve()), after
         assert after['treeHash'] == before['treeHash'], 'Reuse installation changed the release tree'
         assert 'HarnEX ' + after['version'] in run([sys.executable, '-B', data / 'launcher.py', '--version'])
-    return {'status': 'passed', 'legacyPythonMismatchReproduced': True, 'absolutePythonPrefixVerified': True,
+    return {'status': 'passed', 'competingPythonFirstOnPath': True, 'legacyPythonMismatchReproduced': mismatch,
+            'absolutePythonPrefixVerified': True,
             'realSourceInstallerReusePassed': True, 'existingEnvironmentPreserved': True,
             'platform': sys.platform, 'newEnvironmentCreated': False, 'liveCodexInvoked': False}
 

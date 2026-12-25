@@ -611,6 +611,24 @@ class RuntimeOwnershipTests(unittest.TestCase):
         self.assertEqual((files(self.data), (self.runtime / footprint.RECEIPT).read_bytes()), before)
         self.assertNotIn('envs/harness/user.txt', self.plan()['files'])
 
+    def test_cold_runtime_inventory_can_exceed_fifty_thousand_files(self):
+        """Exercise the Miniforge cache count without creating thousands of real files."""
+        runtime, data = self.base / 'cold-runtime', self.base / 'cold-tool'
+        prefix = runtime / 'envs/harness'
+        prefix.mkdir(parents=True)
+        data.mkdir()
+        marker = runtime / footprint.MARKER
+        marker.write_bytes(footprint.marker(data))
+        entry = footprint._entry(marker)
+        names = [footprint.MARKER] + [f'pkg-{i}' for i in range(50000)]
+        with mock.patch.object(sys, 'prefix', str(prefix)), mock.patch.object(footprint.os, 'walk', return_value=[(runtime, [], names)]), \
+                mock.patch.object(footprint, '_entry', return_value=entry):
+            with mock.patch.object(footprint, 'MAX_RUNTIME_FILES', 50000), self.assertRaisesRegex(ValueError, 'file count'):
+                footprint.record(runtime, data, fresh=True)
+            self.assertFalse((runtime / footprint.RECEIPT).exists())
+            reference = footprint.record(runtime, data, fresh=True)
+            self.assertEqual(len(footprint.inspect(reference, data)['files']), len(names))
+
     def test_large_runtime_receipt_preflight_reinstall_and_cleanup(self):
         receipt = self.runtime / footprint.RECEIPT
         # JSON whitespace exercises the actual byte limit without creating
