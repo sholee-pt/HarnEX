@@ -117,9 +117,11 @@ class NativeFallbackTests(unittest.TestCase):
             self.assertTrue((home / '.codex').is_dir())
             (home / '.codex').rmdir()
             (home / '.codex').symlink_to(self.data, target_is_directory=True)
-            with self.assertRaisesRegex(ValueError, 'resolve'):
+            with self.assertRaisesRegex(ValueError, 'symlinks and filesystem reparse points'):
                 self.install('0.159.0')
             self.assertTrue((home / '.codex').is_symlink())
+            self.assertEqual((home / '.codex').resolve(), self.data.resolve())
+            self.assertEqual(official_codex.read(self.data)['version'], '0.158.0')
 
     def test_unsupported_update_preserves_old_auto_until_native_is_selected(self):
         previous = self.install()
