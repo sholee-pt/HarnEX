@@ -90,19 +90,59 @@ def check(root, *, timeout=5):
             'availableVersion': version, 'release': release}
 
 
+def prepare_home(*, create=True):
+    """Validate an explicit Codex home, creating missing directories only after approval."""
+    from .paths import storage_location
+    value = os.environ.get('CODEX_HOME')
+    if not value:
+        return None
+    path = Path(value)
+    if '..' in path.parts or any(part.rstrip(' .').casefold() == '.git' for part in path.parts):
+        raise ValueError('CODEX_HOME must not contain parent traversal or Git metadata')
+    for parent in path.parents:
+        if os.path.lexists(parent) and not parent.is_dir():
+            raise ValueError('CODEX_HOME contains a file or broken directory alias')
+    home = dist._storage_path(storage_location(path.absolute()))
+    if not home.exists() and not path.is_absolute():
+        raise ValueError('Use an absolute CODEX_HOME path for a new directory')
+    if create and not home.exists():
+        for directory in reversed((home, *home.parents)):
+            if not directory.exists():
+                dist._storage_path(directory).mkdir(mode=0o700, exist_ok=True)
+    if home.exists() and not home.is_dir():
+        raise ValueError('CODEX_HOME must name a directory')
+    for name in ('config.toml', 'hooks.json', 'harness-maintenance-hooks.json'):
+        dist._storage_path(home / name)
+    return home
+
+
 def install(root, *, selected=None, native_fallback=None, prefer_auto=False):
+    """Probe missing user homes in isolation until the candidate is accepted."""
+    home = prepare_home(create=False)
+    if home is not None and not home.exists():
+        with tempfile.TemporaryDirectory(prefix='harness-codex-probe-') as temporary:
+            return _install(root, selected, native_fallback, prefer_auto, probe_home=temporary)
+    return _install(root, selected, native_fallback, prefer_auto)
+
+
+def _install(root, selected, native_fallback, prefer_auto, *, probe_home=None):
+    """Validate the official package before activating it and preparing the selected home."""
     from .codex_entry import compatible
     root = dist._storage_path(root)
     before = read(root)
     selected = selected or check(root)
+    options = {'codex_home': probe_home} if probe_home is not None else {}
     if before and not selected['updateAvailable']:
         executable = binary(root)
         if prefer_auto and before.get('mode') == 'native':
-            compatible(executable, ())
+            compatible(executable, (), **options)
             with dist._lock(root):
                 if read(root) != before:
                     raise ValueError('Official Codex changed during compatibility checking; retry')
+                prepare_home()
                 dist._write_json(root / POINTER, {name: before[name] for name in ('version', 'target')} | {'schema': 1})
+        else:
+            prepare_home()
         return executable
     release = selected['release']
     version, platform_target = release_version(release), target()
@@ -118,7 +158,7 @@ def install(root, *, selected=None, native_fallback=None, prefer_auto=False):
         if state.get('mode') == 'native':
             return
         try:
-            compatible(executable, ())
+            compatible(executable, (), **options)
         except (OSError, ValueError, ImportError, TimeoutError, subprocess.SubprocessError) as error:
             if native_fallback is None or native_fallback(version, error) is not True:
                 raise
@@ -133,7 +173,8 @@ def install(root, *, selected=None, native_fallback=None, prefer_auto=False):
         if not executable.is_file():
             raise ValueError('Official package has no Codex entry point')
         # Prove the packaged executable can start before switching the pointer.
-        actual = subprocess.run([str(executable), '--version'], capture_output=True, text=True, timeout=10, check=True)
+        env = {**os.environ, 'CODEX_HOME': probe_home} if probe_home is not None else None
+        actual = subprocess.run([str(executable), '--version'], capture_output=True, text=True, timeout=10, check=True, env=env)
         if actual.stdout.strip() != 'codex-cli ' + version:
             raise ValueError('Official binary version differs from release metadata')
         files, directories = package.inventory(unpacked)
@@ -148,6 +189,7 @@ def install(root, *, selected=None, native_fallback=None, prefer_auto=False):
                 if saved.get('archiveSha256') != value['digest'][7:] or saved['files'] != files:
                     raise ValueError('Existing official Codex package differs from the selected release')
                 probe(destination / entry)
+                prepare_home()
             else:
                 created = [path for path in (destination.parent.parent, destination.parent) if not path.exists()]
                 destination.parent.mkdir(parents=True, exist_ok=True)
@@ -157,6 +199,7 @@ def install(root, *, selected=None, native_fallback=None, prefer_auto=False):
                     verify(staging, platform_target=platform_target, version=version)
                     # An unsupported adapter needs an explicit native-only choice.
                     probe(staging / entry)
+                    prepare_home()
                     os.replace(staging, destination)
                 finally:
                     if staging.exists():

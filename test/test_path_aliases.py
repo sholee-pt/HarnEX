@@ -52,6 +52,29 @@ class PathAliasTests(unittest.TestCase):
             link.symlink_to(target, target_is_directory=True)
             self.addCleanup(lambda: link.unlink(missing_ok=True))
 
+    @unittest.skipUnless(os.name == 'posix', 'POSIX account home alias')
+    def test_instruction_discovery_accepts_home_alias_but_refuses_linked_settings(self):
+        """Read the physical account's settings without following managed links."""
+        home = self.physical / '.codex'
+        home.mkdir()
+        config = home / 'config.toml'
+        config.write_text('project_doc_fallback_filenames = ["LOCAL.md"]\n', encoding='utf-8')
+        with mock.patch.dict(os.environ, {'HOME': str(self.alias)}):
+            os.environ.pop('CODEX_HOME', None)
+            self.assertIn('LOCAL.md', harness_state.project_instruction_candidates(self.root))
+            self.assertEqual(harness_state.unowned_artifact_errors(self.root), [])
+            os.environ['CODEX_HOME'] = str(self.alias / '.codex')
+            self.assertIn('LOCAL.md', harness_state.project_instruction_candidates(self.root))
+            config.rename(self.base / 'other.toml')
+            config.symlink_to(self.base / 'other.toml')
+            with self.assertRaisesRegex(ValueError, 'symlink'):
+                harness_state.project_instruction_candidates(self.root)
+            config.unlink()
+            home.rmdir()
+            self.link(home, self.base)
+            with self.assertRaisesRegex(ValueError, 'symlink'):
+                harness_state.project_instruction_candidates(self.root)
+
     def test_cli_install_status_and_remove_use_one_physical_project(self):
         for selected in (self.selected, self.root):
             with contextlib.redirect_stdout(io.StringIO()):

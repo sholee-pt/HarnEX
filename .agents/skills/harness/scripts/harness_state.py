@@ -478,6 +478,10 @@ def project_instruction_candidates(root: Path, *, settings: dict | None = None) 
         raise StateError("Cannot determine the Codex home for instruction discovery") from exc
     if not home.is_absolute():
         raise StateError("CODEX_HOME must be absolute for instruction discovery")
+    # POSIX account homes can be mount aliases. Keep the Codex directory and
+    # config file themselves subject to the same no-link checks as before.
+    if os.name == "posix":
+        home = external_location(home)
     project_roots = [root]
     if not os.path.lexists(root / ".git"):
         for parent in root.parents:

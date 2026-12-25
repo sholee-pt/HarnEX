@@ -38,6 +38,89 @@ class NativeFallbackTests(unittest.TestCase):
              mock.patch.object(codex_entry, 'compatible', side_effect=error):
             return official_codex.install(self.data, selected=selected, native_fallback=fallback, prefer_auto=prefer_auto)
 
+    def test_missing_codex_home_is_isolated_until_installation_succeeds(self):
+        """A failed probe or declined native fallback must leave the user's home absent."""
+        home = self.root / 'private' / 'Codex home'
+        probes = []
+
+        def probe(binary, args, *, codex_home):
+            """Require a usable private home without changing the caller's environment."""
+            self.assertEqual(os.environ['CODEX_HOME'], str(home))
+            self.assertFalse(home.parent.exists())
+            probes.append(Path(codex_home))
+            (probes[-1] / 'probe.txt').write_bytes(b'private fixture')
+            if len(probes) == 1:
+                raise ValueError('unsupported')
+
+        with mock.patch.dict(os.environ, {'CODEX_HOME': str(home)}):
+            with self.assertRaisesRegex(ValueError, 'unsupported'):
+                self.install(error=probe, fallback=lambda *args: False)
+            self.assertFalse(home.parent.exists())
+            self.assertFalse(probes[0].exists())
+            self.install(error=probe)
+            self.assertFalse(probes[1].exists())
+            self.assertTrue(home.is_dir())
+            self.assertEqual(list(home.iterdir()), [])
+            if os.name == 'posix':
+                self.assertEqual(home.stat().st_mode & 0o077, 0)
+
+    def test_default_home_queries_and_user_configuration_are_untouched(self):
+        """Only an installation with an explicitly missing home may prepare it."""
+        home = self.root / 'custom'
+        with mock.patch.dict(os.environ, {'HOME': str(self.root), 'USERPROFILE': str(self.root)}):
+            os.environ.pop('CODEX_HOME', None)
+            binary = self.install()
+            self.assertFalse((self.root / '.codex').exists())
+            os.environ['CODEX_HOME'] = str(home)
+            self.assertEqual(official_codex.binary(self.data), binary)
+            with mock.patch.object(release_updates, 'metadata', return_value={'tag_name': 'rust-v0.158.0'}):
+                self.assertFalse(official_codex.check(self.data)['updateAvailable'])
+            self.assertFalse(home.exists())
+            home.mkdir()
+            config = home / 'config.toml'
+            config.write_bytes(b'# user settings\n')
+            before = (config.read_bytes(), config.stat().st_mtime_ns)
+            probe = mock.Mock()
+            self.install('0.159.0', error=probe)
+            self.assertEqual(probe.call_args.kwargs, {})
+            self.assertEqual((config.read_bytes(), config.stat().st_mtime_ns), before)
+
+    def test_invalid_codex_home_does_not_offer_a_native_bypass(self):
+        """Preserve non-directories and reject redirects before any native command."""
+        home = self.root / 'home'
+        home.mkdir()
+        file = home / 'config.toml'
+        file.write_bytes(b'user file')
+        with mock.patch.object(release_updates, 'request') as request:
+            for invalid in (file, file / 'child', home / '.git' / 'codex', Path('missing-relative-home')):
+                with self.subTest(invalid=invalid), mock.patch.dict(os.environ, {'CODEX_HOME': str(invalid)}):
+                    with self.assertRaises(ValueError):
+                        official_codex.install(self.data, native_fallback=lambda *args: True)
+            from harness_cli import paths
+            for link in (home, file):
+                with mock.patch.dict(os.environ, {'CODEX_HOME': str(home)}), \
+                        mock.patch.object(paths, 'is_link', side_effect=lambda path: path == link):
+                    with self.assertRaisesRegex(ValueError, 'symlinks|resolve'):
+                        official_codex.install(self.data, native_fallback=lambda *args: True)
+            request.assert_not_called()
+            self.assertEqual(file.read_bytes(), b'user file')
+
+    @unittest.skipUnless(os.name == 'posix', 'POSIX user home aliases')
+    def test_home_alias_is_allowed_but_codex_directory_redirect_is_not(self):
+        """Resolve the account home alias without following a managed directory link."""
+        home = self.root / 'account'
+        alias = self.root / 'alias'
+        home.mkdir()
+        alias.symlink_to(home, target_is_directory=True)
+        with mock.patch.dict(os.environ, {'HOME': str(alias), 'CODEX_HOME': str(alias / '.codex')}):
+            self.install()
+            self.assertTrue((home / '.codex').is_dir())
+            (home / '.codex').rmdir()
+            (home / '.codex').symlink_to(self.data, target_is_directory=True)
+            with self.assertRaisesRegex(ValueError, 'resolve'):
+                self.install('0.159.0')
+            self.assertTrue((home / '.codex').is_symlink())
+
     def test_unsupported_update_preserves_old_auto_until_native_is_selected(self):
         previous = self.install()
         pointer = self.data / official_codex.POINTER

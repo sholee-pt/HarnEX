@@ -44,7 +44,7 @@ class Result:
 
 
 class Server:
-    def __init__(self, command: list[str], root: Path, progress: Progress):
+    def __init__(self, command: list[str], root: Path, progress: Progress, *, codex_home=None):
         self.progress = progress
         self.messages = queue.Queue(maxsize=16)
         self.stop = threading.Event()
@@ -58,6 +58,8 @@ class Server:
         self.stderr = bytearray()
         args = [*command, 'app-server', '--listen', 'stdio://']
         options = dict(cwd=root, env=codex_environment(), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        if codex_home is not None:
+            options['env']['CODEX_HOME'] = codex_home
         self.job = None
         if os.name == 'nt':
             from .windows_job import popen

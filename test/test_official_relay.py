@@ -469,6 +469,17 @@ class UpdateTests(unittest.TestCase):
                 entry.compatible(Path('candidate-codex'), ())
             server.return_value.close.assert_called_once()
 
+    def test_candidate_uses_the_same_private_home_for_help_and_app_server(self):
+        """An installation probe must not expose the missing user path to either child."""
+        with tempfile.TemporaryDirectory() as temporary, mock.patch.object(relay, 'dependency'), \
+                mock.patch.object(entry.subprocess, 'run', return_value=SimpleNamespace(stdout='--remote --remote-auth-token-env')) as help_text, \
+                mock.patch('harness_cli.configuration.Server') as server:
+            server.return_value.call.return_value = catalog()
+            entry.compatible(Path('candidate-codex'), (), codex_home=temporary)
+            self.assertEqual(help_text.call_args.kwargs['env']['CODEX_HOME'], temporary)
+            self.assertEqual(server.call_args.kwargs['codex_home'], temporary)
+            server.return_value.close.assert_called_once()
+
     def test_candidate_requires_distinct_remote_flags_and_combined_catalog(self):
         """Probe full flag names and reject duplicate visible models across pages."""
         with mock.patch.object(relay, 'dependency'), mock.patch.object(entry.subprocess, 'run') as help_text, \

@@ -123,17 +123,18 @@ def remember(root, thread, enabled):
         dist._write_json(root / 'relay-sessions.json', {'schema': 1, 'threads': modes})
 
 
-def compatible(binary, args, *, progress=None):
+def compatible(binary, args, *, progress=None, codex_home=None):
     """Probe available operations, not a numeric Codex version allowlist."""
     from .auto_relay import dependency, server_arguments, working_directory, Policy
     from .configuration import Server
     dependency()
-    result = subprocess.run([str(binary), '--help'], capture_output=True, text=True, timeout=10, check=True)
+    env = {**os.environ, 'CODEX_HOME': codex_home} if codex_home is not None else None
+    result = subprocess.run([str(binary), '--help'], capture_output=True, text=True, timeout=10, check=True, env=env)
     advertised = set(re.findall(r'(?<![\w-])--[\w-]+(?=[\s=,]|$)', result.stdout))
     if not {'--remote', '--remote-auth-token-env'} <= advertised:
         raise ValueError('This Codex does not advertise an authenticated remote app-server connection')
     server = Server([str(binary), *server_arguments(args)], working_directory(args),
-                    progress or Progress('Checking Auto compatibility', compact=True))
+                    progress or Progress('Checking Auto compatibility', compact=True), codex_home=codex_home)
     try:
         server.initialize(timeout=10)
         from .session_settings import model_catalog

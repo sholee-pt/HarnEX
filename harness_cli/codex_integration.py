@@ -259,6 +259,7 @@ def _official_install(root, state, previous, mode, profiles, home, *, registry=N
             official_codex.install(root, native_fallback=lambda version, error: choose_native_install(version, error, progress=progress))
     else:
         official_codex.binary(root)
+        official_codex.prepare_home()
     directory = root / 'codex-bin'
     settings = {'schema': 1, 'mode': mode, 'profiles': str(profiles) if profiles else None}
     content = {'codex-relay.json': (json.dumps(record(root / 'codex-relay.json', settings, reverse=True), indent=2, sort_keys=True) + '\n').encode()}

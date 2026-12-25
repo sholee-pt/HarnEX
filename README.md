@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/sholee-pt/HarnEX/tree/v0.40.1-beta"><img src="https://img.shields.io/badge/Version-v0.40.0--beta-2563EB.svg?style=flat-square" alt="Version: v0.40.1-beta"></a>
+  <a href="https://github.com/sholee-pt/HarnEX/tree/v0.40.1-beta"><img src="https://img.shields.io/badge/Version-v0.40.1--beta-2563EB.svg?style=flat-square" alt="Version: v0.40.1-beta"></a>
   <a href="https://github.com/sholee-pt/HarnEX/actions/workflows/codex-beta.yml"><img src="https://github.com/sholee-pt/HarnEX/actions/workflows/codex-beta.yml/badge.svg?branch=v0.40.1-beta&amp;event=workflow_dispatch" alt="Linux verification and release status"></a>
   <a href="#agent-editions"><img src=".github/badges/agent-codex.svg" alt="Agent: Codex"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-64748B.svg?style=flat-square" alt="License: Apache 2.0"></a>
@@ -37,7 +37,7 @@ Behind that experience, HarnEX brings its own project-analysis, orchestration an
 
 The **published Windows v0.36.4-beta** installer still uses a separate native package and terminal management commands. For the new Windows experience, use the [source installer](#for-windows). See [architecture](docs/architecture.md), [management](docs/management.md) and [routing](docs/routing.md).
 
-**New in the v0.40.1-beta source** — HarnEX checks for concurrent edits during removal and verifies project evidence again before completing setup. It also protects installation records during interruptions. Use `harnex doctor` to [check for truncated instructions](docs/sessions.md#instruction-loading). If a project has leftover instructions without a manifest, [preview a repair](https://github.com/sholee-pt/HarnEX/blob/v0.40.1-beta/docs/sessions.md#missing-manifest-and-leftover-instructions) before regenerating it.
+**New in the v0.40.1-beta source** — Linux setup supports larger Miniforge installations and home directories reached through a symbolic link. Codex setup can now prepare a missing directory specified by an absolute `CODEX_HOME` path. If a project has leftover instructions without a manifest, [preview a repair](https://github.com/sholee-pt/HarnEX/blob/v0.40.1-beta/docs/sessions.md#missing-manifest-and-leftover-instructions) before regenerating it. Use `harnex doctor` to [check for truncated instructions](docs/sessions.md#instruction-loading).
 
 **Upgrading retrieval settings** — Run `harnex graft status` in the project. Older settings tied only to a folder path stay on disk. Review the project, then enable [Graft](docs/retrieval.md) and [Jev](docs/jev.md) separately if needed. For external sources without a recorded file or directory type, [repeat the add command](docs/retrieval.md#explicit-external-code) for each source you want to keep. Local project work remains available without either feature.
 

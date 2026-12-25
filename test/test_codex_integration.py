@@ -124,6 +124,17 @@ class CodexIntegrationTests(unittest.TestCase):
             dependency.assert_called_once_with(install=True)
         self.assertEqual((unrelated / footprint.MARKER).read_bytes(), b'unrelated')
 
+    def test_reusing_verified_official_binary_prepares_missing_explicit_home(self):
+        """Reinstallation may rebind an existing official package to a new empty home."""
+        from harness_cli import auto_relay, official_codex
+        home = self.root / 'codex-home'
+        with mock.patch.dict(os.environ, {'CODEX_HOME': str(home)}), mock.patch.object(auto_relay, 'dependency'), \
+                mock.patch.object(official_codex, 'read', return_value={'version': '0.180.0'}), \
+                mock.patch.object(official_codex, 'binary', return_value=self.original) as verify:
+            integration.install(self.data, self.src, registry=self.registry)
+        verify.assert_called_once_with(self.data)
+        self.assertEqual(list(home.iterdir()), [])
+
     def test_unknown_executable_cannot_shadow_managed_codex(self):
         """Refuse a preexisting command even if its extension differs from our wrapper."""
         from harness_cli import auto_relay, official_codex

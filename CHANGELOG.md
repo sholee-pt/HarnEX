@@ -117,6 +117,8 @@
 ## HarnEX v0.40.1-beta
 
 - Allow fresh Miniforge installations with over 50,000 runtime files while retaining the 16 MiB inventory limit and ownership checks.
+- Allow POSIX home directory aliases when locating Codex instructions, while still rejecting linked Codex directories and configuration files.
+- Probe the official CLI in a temporary directory when an absolute `CODEX_HOME` is missing. Create the selected directory only after accepting the CLI.
 - Stop late Codex integration if a dedicated runtime has lost its ownership reference.
 - Limit concurrent Graft downloads and identify missing Linux build tools when preparing native parsers.
 - Verify interpreter selection even when Conda corrects a competing PATH entry itself.
