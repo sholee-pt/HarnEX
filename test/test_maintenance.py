@@ -162,6 +162,87 @@ class MaintenanceTests(unittest.TestCase):
             self.assertGreater(cli_maintenance.remove_hooks(self.base, codex_home=home, dry_run=False)['handlers'], 0)
         self.assertFalse(receipt.exists())
 
+    def test_last_instant_hook_edit_survives_install_and_uninstall_exchange(self):
+        """Return the displaced user edit even when the last preflight has passed."""
+        from harness_cli import maintenance as cli_maintenance, hook_state, project
+        home = self.base / 'codex home'
+        home.mkdir()
+        path = home / 'hooks.json'
+        path.write_bytes(b'{"custom":"before"}')
+        state = project._state_module()
+        exchange = state._exchange_file
+        def edit(staged, target):
+            """Edit just before the native exchange, once per original publication."""
+            if target == path and json.loads(staged.read_bytes()).get('custom') == 'before':
+                value = json.loads(path.read_bytes())
+                value['custom'] = 'concurrent'
+                path.write_bytes(hook_state.encoded(value))
+            return exchange(staged, target)
+        with mock.patch.object(state, '_exchange_file', side_effect=edit):
+            with self.assertRaisesRegex(ValueError, 'concurrent edits preserved'):
+                install_hooks(ROOT, codex_home=home, tool_home=self.base)
+        self.assertEqual(json.loads(path.read_bytes()), {'custom': 'concurrent'})
+        self.assertEqual(list(home.iterdir()), [path])
+        path.write_bytes(b'{"custom":"before"}')
+        install_hooks(ROOT, codex_home=home, tool_home=self.base)
+        plan = cli_maintenance.removal_plan(self.base, codex_home=home, installed={'python': sys.executable})
+        with mock.patch.object(state, '_exchange_file', side_effect=edit):
+            with self.assertRaisesRegex(ValueError, 'concurrent edits preserved'):
+                hook_state.apply_changes(plan['changes'], [])
+        current = json.loads(path.read_bytes())
+        self.assertEqual(current['custom'], 'concurrent')
+        self.assertEqual(len(current['hooks']), len(cli_maintenance.EVENTS))
+        self.assertEqual(len(list(home.iterdir())), 2)
+
+    def test_receipt_modified_at_removal_is_restored(self):
+        """Verify the removed object before purging any hook ownership receipt."""
+        from harness_cli import hook_state, project
+        path = self.base / 'harness-maintenance-hooks.json'
+        path.write_bytes(b'original')
+        state = project._state_module()
+        move = state.move_exclusive
+        def edit(source, target):
+            """Inject an edit at the removal boundary."""
+            if source == path:
+                source.write_bytes(b'edited')
+            return move(source, target)
+        with mock.patch.object(state, 'move_exclusive', edit):
+            with self.assertRaisesRegex(ValueError, 'concurrent edits preserved'):
+                hook_state.replace_file(path, b'original', None)
+        self.assertEqual(path.read_bytes(), b'edited')
+
+    def test_linux_hook_removal_never_overwrites_a_recreated_destination(self):
+        """Exercise Linux RENAME_NOREPLACE for removal and conflict restoration on every host."""
+        from types import SimpleNamespace
+        from harness_cli import hook_state, project
+        import errno
+        state = project._state_module()
+        path = self.base / 'harness-maintenance-hooks.json'
+        path.write_bytes(b'original')
+        def move(source_fd, source, target_fd, target, flags):
+            """Simulate concurrent writes at both Linux rename boundaries."""
+            self.assertEqual((source_fd, target_fd, flags), (-100, -100, 1))
+            source, target = Path(os.fsdecode(source)), Path(os.fsdecode(target))
+            if source == path:
+                source.write_bytes(b'edited')
+                source.rename(target)
+                source.write_bytes(b'recreated')
+                return 0
+            self.assertEqual(target, path)
+            return -1
+        native = SimpleNamespace(renameat2=mock.Mock(side_effect=move))
+        with mock.patch.object(state, 'os', mock.Mock(wraps=os, name='posix')) as platform, \
+                mock.patch.object(state, 'sys', SimpleNamespace(platform='linux')), \
+                mock.patch.object(state.ctypes, 'CDLL', return_value=native), \
+                mock.patch.object(state.ctypes, 'get_errno', return_value=errno.EEXIST):
+            platform.name = 'posix'
+            with self.assertRaisesRegex(ValueError, 'displaced file preserved'):
+                hook_state.replace_file(path, b'original', None)
+        self.assertEqual(native.renameat2.call_count, 2)
+        self.assertEqual(path.read_bytes(), b'recreated')
+        backup, = self.base.glob('.harnex-remove-*')
+        self.assertEqual(backup.read_bytes(), b'edited')
+
     def test_failed_hook_update_restores_existing_receipt_and_allows_retry(self):
         from harness_cli import distribution
         home = self.base / 'codex home'
@@ -224,6 +305,25 @@ class MaintenanceTests(unittest.TestCase):
             self.assertEqual(self.hook(kind, 'unknown-' + kind), '')
         self.assertEqual(self.manager._read(self.manager._location())['sessions'], before)
         self.assertIn('session limit', self.hook('UserPromptSubmit', 'another'))
+
+    def test_missing_activity_identifiers_pause_reviews_until_explicit_recovery(self):
+        """Unknown child starts cannot be collapsed into one releasable identity."""
+        self.manager.configure('auto')
+        self.signal()
+        for missing in (None, '', ' ', 1, 'x' * 257, 'bad\nidentifier'):
+            with self.subTest(missing=missing):
+                for _ in range(2):
+                    self.assertIn('paused', self.hook('SubagentStart', session='other', agent_id=missing))
+                self.hook('SubagentStop', session='other', agent_id=missing)
+                self.hook('SessionEnd', session='other')
+                self.assertTrue(self.manager.status()['trackingIncomplete'])
+                self.assertEqual(self.manager.begin()['status'], 'deferred')
+                self.manager.recover_session('all')
+        for event in ('UserPromptSubmit', 'SessionStart', 'SubagentStart'):
+            self.assertIn('paused', self.hook(event, session=None))
+            self.assertTrue(self.manager.status()['trackingIncomplete'])
+            self.manager.recover_session('all')
+        self.assertEqual(self.manager.begin()['status'], 'claimed')
 
     def test_tracking_overflow_stays_paused_until_confirmed_global_recovery(self):
         for overflow in ('sessions', 'children'):
@@ -398,6 +498,23 @@ class MaintenanceTests(unittest.TestCase):
         result = self.manager.finish(self.lease()['id'], 'apply', plan=self.updated_plan())
         self.hook('Stop')
         return result
+
+    def test_observed_runtime_is_distinct_from_cli_provider(self):
+        """Count failures together only for the same explicitly observed Codex version."""
+        change = self.applied_change()
+        command = [sys.executable, '-B', str(ROOT / 'harness.py'), '--no-update-check', '--agent', 'codex',
+                   'maintenance', '--json', '--project', str(self.root), 'observe', '--change', change['changeId'],
+                   '--revision', change['revision'], '--model', 'model', '--effort', 'high', '--category', 'testing',
+                   '--outcome', 'failed', '--source', 'verification']
+        env = {**os.environ, 'HARNESS_STATE_HOME': str(self.state), 'CODEX_HOME': str(self.base / 'codex home')}
+        env.pop('HARNESS_TOOL_HOME', None)
+        for index, runtime in enumerate(('0.122.0', '0.130.0', None, None, '0.122.0')):
+            args = [*command, '--observation', str(index)]
+            if runtime:
+                args += ['--runtime', runtime]
+            result = subprocess.run(args, env=env, capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout)['status'], 'review-required' if index == 4 else 'observing')
 
     def test_effect_observations_are_deduplicated_stratified_and_pause_only_related_changes(self):
         result = self.applied_change()

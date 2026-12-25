@@ -31,6 +31,9 @@ Use the same public installer with `--existing reuse`, followed by `config`, for
 
 ## Auto selection and its limits
 
+A reasoning-only change accepted through native thread settings also switches that thread to manual mode.
+Rejected changes and permission-only updates preserve its current Auto preference.
+
 `/model` includes **Auto**. Regular model and reasoning selections disable it. The adapter changes only model/effort fields for a new turn. It does not change permissions, switch a running turn, alter subagent configuration, or retry tasks. Display-only aliases let the official footer identify Auto and the selected real model/reasoning. A custom status line needs a native model item to show this. Older Codex renderers may show the alias ID instead of the friendly Auto label. The release gate requires the current official Linux renderer to show the full menu/routing/footer behavior; arbitrary future renderer compatibility is not guaranteed.
 
 `init/config --auto-model auto` enables Auto by default. `--auto-model manual` retains native defaults. A bounded user-local record keeps each thread's Auto or manual preference for resume; it contains no prompts or transcripts. Explicit `--model` or a `-c`/`--config` override of `model` starts with the requested manual choice. Native Codex still interprets the override values and precedence; selecting Auto in `/model` remains available. Global Codex defaults are not rewritten when selecting Auto.

@@ -2,14 +2,12 @@
 from __future__ import annotations
 
 import argparse
-import ctypes
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import stat
-import sys
 import tempfile
 
 import harness_frontmatter
@@ -123,21 +121,8 @@ def _files(root: Path) -> dict[str, dict]:
 
 
 def _publish(stage: Path, destination: Path) -> None:
-    # Unlike POSIX rename, RENAME_NOREPLACE also preserves a concurrent empty directory.
-    if sys.platform.startswith('linux'):
-        libc = ctypes.CDLL(None, use_errno=True)
-        rename = getattr(libc, 'renameat2', None)
-        if rename is None:
-            raise ValueError('Atomic create-only import requires Linux renameat2 support')
-        rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
-        rename.restype = ctypes.c_int
-        if rename(-100, os.fsencode(stage), -100, os.fsencode(destination), 1):
-            error = ctypes.get_errno()
-            raise OSError(error, os.strerror(error), str(destination))
-    elif os.name == 'nt':
-        stage.rename(destination)
-    else:
-        raise ValueError('External skill import supports Linux and retained Windows source only')
+    """Publish the import without replacing even an empty directory."""
+    harness_state.move_exclusive(stage, destination)
 
 
 def inventory(root: Path) -> dict:

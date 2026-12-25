@@ -22,6 +22,7 @@ MAX_STATE_BYTES = 4 * 1024 * 1024
 ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}\Z")
 HASH = re.compile(r"[0-9a-f]{64}\Z")
 ACTIVE = {"running", "stop-requested"}
+LIFECYCLE_ORDER = {"running": 0, "stop-requested": 1, "idle": 2, "stopped": 3, "closed": 4}
 
 
 def digest(value):
@@ -279,6 +280,8 @@ def operate(root, store, plan, action, run, *, task=None, previous=None, keep_da
         if action == "quiesce":
             if observed not in {"idle", "stopped", "closed", "stop-requested"} or task_key not in current["tasks"]:
                 raise ValueError("Provide an observed native lifecycle state and existing task")
+            if LIFECYCLE_ORDER[observed] < LIFECYCLE_ORDER[current["tasks"][task_key]["lifecycle"]]:
+                raise ValueError("A delayed observation cannot reverse the current attempt's lifecycle")
             current["tasks"][task_key]["lifecycle"] = observed
             save(path, state)
             return {"task": task, "lifecycle": observed, "evidence": "caller-observed"}
@@ -286,10 +289,12 @@ def operate(root, store, plan, action, run, *, task=None, previous=None, keep_da
             raise ValueError("Checkpoint expired; quiesce/remove it or start a new run")
         accepted, reasons = reusable(tasks, current["tasks"])
         if action == "status":
-            same_tasks = set(tasks) == set(current["tasks"])
-            return {"run": run, "complete": same_tasks and len(accepted) == len(tasks)
+            same_plan = tasks.keys() == current["tasks"].keys() and all(
+                item["contract"] == current["tasks"][key]["contract"] for key, item in tasks.items()
+            )
+            return {"run": run, "complete": same_plan and len(accepted) == len(tasks)
                     and not any(t["lifecycle"] in ACTIVE for t in current["tasks"].values()),
-                    "planMatchesRun": same_tasks, "omittedTasks": len(set(current["tasks"]) - set(tasks)),
+                    "planMatchesRun": same_plan, "omittedTasks": len(set(current["tasks"]) - set(tasks)),
                     "reusable": [names[k] for k in tasks if k in accepted],
                     "pending": {names[k]: v for k, v in reasons.items()},
                     "nativeLifecycle": "caller-observed", "expiresAt": current["expiresAt"]}

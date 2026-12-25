@@ -40,6 +40,29 @@ class EvidenceSnapshotTests(unittest.TestCase):
             self.assertEqual(before, {p: p.read_bytes() for p in root.rglob('*') if p.is_file()})
             self.assertFalse((root / '.harness').exists())
 
+    def test_commit_rechecks_inputs_after_the_manifest_write(self):
+        """Rollback only our publications if evidence, precedence or an unchanged file drifts."""
+        for name in ('pyproject.toml', 'AGENTS.override.md', 'AGENTS.md'):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                harness_apply.apply_application(harness_apply.build_application(root, minimal_plan(root)))
+                plan = minimal_plan(root, skill_suffix='\nUpdated instructions.\n')
+                application = harness_apply.build_application(root, plan)
+                original = {p: p.read_bytes() for p in root.rglob('*') if p.is_file()}
+                write = harness_state.atomic_write_bytes
+
+                def change(path, data, **options):
+                    """Edit the selected input after the last output becomes visible."""
+                    write(path, data, **options)
+                    if path == application['manifestPath']:
+                        (root / name).write_bytes(b'external edit')
+
+                with mock.patch.object(harness_state, 'atomic_write_bytes', side_effect=change):
+                    with self.assertRaisesRegex(ValueError, 'was rolled back'):
+                        harness_apply.apply_application(application)
+                original[root / name] = b'external edit'
+                self.assertEqual(original, {p: p.read_bytes() for p in root.rglob('*') if p.is_file()})
+
     def test_plan_shares_hash_and_reads_across_project_and_topology(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

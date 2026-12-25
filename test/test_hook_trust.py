@@ -87,6 +87,44 @@ class HookTrustTests(unittest.TestCase):
     def trust(self):
         return hook_trust.trust(['native-codex'], self.root, self.path, self.command, presentation.Progress('test', stream=io.StringIO()))
 
+    def test_trust_reserves_space_for_new_tables_before_native_write(self):
+        """Reject a write that would exhaust the normal configuration budget."""
+        from harness_cli.hook_state import MAX_HOOK_BYTES
+        self.config.write_bytes(b'#' + b'x' * (MAX_HOOK_BYTES - 151) + b'\n' + self.config.read_bytes())
+        before = {path.name: path.read_bytes() for path in self.home.iterdir()}
+        with self.assertRaisesRegex(ValueError, 'Insufficient space'):
+            self.trust()
+        self.assertFalse(self.edits)
+        self.assertEqual(before, {path.name: path.read_bytes() for path in self.home.iterdir()})
+
+    def test_unexpected_native_format_growth_preserves_cleanup_and_limits_new_trust(self):
+        """Bind a larger native write and permit bounded cleanup without losing comments."""
+        from harness_cli import hook_state
+        prefix = b'#' + b'x' * hook_state.MAX_HOOK_BYTES + b'\n'
+        def grow(method, params, timeout):
+            """Simulate a native formatter expanding an unrelated configuration comment."""
+            result = self.call(method, params, timeout)
+            if method == 'config/batchWrite':
+                self.config.write_bytes(prefix + self.config.read_bytes())
+            return result
+        self.server.call.side_effect = grow
+        self.assertTrue(self.trust()['changed'])
+        self.hooks[0]['trustStatus'] = 'untrusted'
+        with self.assertRaisesRegex(ValueError, 'Insufficient space'):
+            self.trust()
+        self.assertEqual(len(self.edits), 1)
+        receipt = hook_state.receipt((self.home / 'harness-maintenance-hooks.json').read_bytes())
+        self.assertTrue(all(entry['after'] for entry in receipt['trust'].values()))
+        before = maintenance._hook_snapshot(self.config)
+        after, warnings = hook_state.restore_trust(before, receipt['trust'])
+        self.assertEqual(warnings, [])
+        hook_state.replace_file(self.config, before, after)
+        self.assertTrue(self.config.read_bytes().startswith(prefix))
+        self.assertEqual(tomllib.loads(self.config.read_text()), {'approval_policy': 'on-request'})
+        self.config.write_bytes(b'#' * (hook_state.MAX_CONFIG_RECOVERY_BYTES + 1))
+        with self.assertRaisesRegex(ValueError, 'too large'):
+            maintenance._hook_snapshot(self.config)
+
     def test_only_owned_hashes_are_trusted_and_repeated_setup_has_no_write(self):
         before = self.path.read_bytes()
         self.hooks[0]['enabled'] = False

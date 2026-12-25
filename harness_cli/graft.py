@@ -115,8 +115,9 @@ def _load(path):
         raise RetrievalSettingsError(f'Retrieval settings are invalid or unowned; files were preserved. Invalid owner or fields: {path}')
     if value.get('skillHash') not in (SKILL_HASH, LEGACY_SKILL_HASH):
         raise RetrievalSettingsError(f'Retrieval settings are invalid or unowned; files were preserved. Unsupported skill hash: {path}')
-    from .graft_sources import valid_sources
-    valid_sources(value.get('externalSources', {}))
+    from .graft_sources import valid_sources, valid_kinds
+    sources = valid_sources(value.get('externalSources', {}))
+    valid_kinds(sources, value.get('externalSourceKinds', {}))
     return value
 
 
@@ -136,30 +137,32 @@ def _settings_or_new(path):
 
 
 def _check_skill(skill, settings):
+    """Return the exact owned bytes to compare at publication."""
     checked_path(skill)
-    if skill.exists() and (not settings.get('skillOwned', True)
-            or hashlib.sha256(skill.read_bytes()).hexdigest() not in (settings['skillHash'], SKILL_HASH)):
+    if not skill.exists():
+        return None
+    before = skill.read_bytes()
+    if not settings.get('skillOwned', True) or hashlib.sha256(before).hexdigest() not in (settings['skillHash'], SKILL_HASH):
         raise ValueError('Existing retrieval skill is user-owned or modified; it was preserved.')
+    return before
+
+
+def retrieval_ready(root, settings):
+    """Recheck the owned local skill before work that can disclose a query."""
+    if not settings or not settings['enabled'] or not settings.get('skillOwned', True) or settings['skillHash'] != SKILL_HASH:
+        return False
+    skill = checked_path(root / SKILL_PATH)
+    if not skill.is_file():
+        return False
+    expected = SKILL.encode()
+    with skill.open('rb') as stream:
+        return stream.read(len(expected) + 1) == expected
 
 
 def _replace_skill(skill, before, after, *, restore=None):
-    checked_path(skill)
-    original = skill.stat()
-    fd, name = tempfile.mkstemp(prefix='.retrieval-', dir=skill.parent)
-    temporary = Path(name)
-    try:
-        with os.fdopen(fd, 'wb') as stream:
-            stream.write(after)
-        os.chmod(temporary, (restore or original).st_mode & 0o7777)
-        if restore is not None:
-            os.utime(temporary, ns=(restore.st_atime_ns, restore.st_mtime_ns))
-        checked_path(skill)
-        if skill.stat() != original or skill.read_bytes() != before:
-            raise ValueError('Retrieval skill changed during migration; the concurrent edit was preserved.')
-        os.replace(temporary, skill)
-        return skill.stat()
-    finally:
-        temporary.unlink(missing_ok=True)
+    """Keep intervening edits when migrating, rolling back or removing a skill."""
+    from .distribution import _guarded_metadata
+    return _guarded_metadata(skill, before, after, restore=restore)
 
 
 def _record_skill(root):
@@ -179,7 +182,12 @@ def legacy_storage(root):
     # project's editable files. Graphs remain disposable and separate from manifests.
     base = home()
     identity = hashlib.sha256(os.path.normcase(str(project_root(root))).encode()).hexdigest()
-    return checked_path(base / identity)
+    location = base / identity
+    if os.name == 'nt' and len(str(location)) >= 160:
+        # Leave room for the host, instance, locks and atomic writes below this path.
+        from .project import _state_module
+        location = _state_module().io_path(location)
+    return checked_path(location)
 
 
 def host_key():
@@ -234,7 +242,7 @@ def automatic(root, source_root, *, disabled=False):
         skill = checked_path(root / SKILL_PATH)
         if settings['enabled'] and not skill.is_file():
             return {'state': 'disabled', 'guidance': 'Retrieval skill missing. Review this folder and run harnex graft enable to restore it.'}
-        if settings['enabled'] and settings['skillHash'] == SKILL_HASH and settings.get('skillOwned', True) and skill.is_file() and skill.read_bytes() == SKILL.encode():
+        if retrieval_ready(root, settings):
             _record_skill(root)
             return {'state': 'enabled', 'guidance': 'Existing setup reused; retrieval refreshes only when queried.'}
     args = SimpleNamespace(project=root, graft_action='disable' if disabled else 'enable',
@@ -300,6 +308,10 @@ def execute(args, source_root, *, expected_folder=None):
         if result['enabled'] and not result['ready']:
             result['guidance'] = 'Review the missing, changed or outdated retrieval skill before running harnex graft enable.'
         result['externalSources'] = (settings or {}).get('externalSources', {})
+        result['externalSourceKinds'] = (settings or {}).get('externalSourceKinds', {})
+        pending = sorted(result['externalSources'].keys() - result['externalSourceKinds'].keys())
+        if pending:
+            result['externalWarning'] = 'Review and repeat harnex graft add to confirm the source type for: ' + ', '.join(pending)
         if settings is None and previous_workspace(root, folder):
             result['guidance'] = 'Prior settings were preserved separately. Review this folder and run harnex graft enable before registering sources again.'
     elif action in {'add', 'remove'}:
@@ -310,18 +322,22 @@ def execute(args, source_root, *, expected_folder=None):
             if not settings['enabled']:
                 raise ValueError('Enable project retrieval before registering external sources.')
             sources = dict(settings.get('externalSources', {}))
+            kinds = dict(settings.get('externalSourceKinds', {}))
             if action == 'add':
                 selected = select(root, args.source)
                 if args.name in sources and sources[args.name] != str(selected):
                     raise ValueError('This source label is already bound; remove it before selecting a different source.')
                 sources[args.name] = str(selected)
+                kinds[args.name] = 'directory' if selected.is_dir() else 'file'
                 valid_sources(sources)
-                collect(root, sources)
+                collect(root, sources, kinds=kinds)
             else:
                 if args.name not in sources:
                     raise ValueError('Unknown external source label.')
                 sources.pop(args.name)
+                kinds.pop(args.name, None)
             settings['externalSources'] = sources
+            settings['externalSourceKinds'] = kinds
             settings['revision'] = uuid.uuid4().hex
             _save(state_path, settings)
         result = {'state': 'registered' if action == 'add' else 'removed', 'externalSources': sources,
@@ -342,7 +358,7 @@ def execute(args, source_root, *, expected_folder=None):
             current = skill.stat() if remove_skill and checked_path(skill).is_file() else None
             if (current is not None and os.path.samestat(current, original) and current.st_mtime_ns == original.st_mtime_ns
                     and current.st_size == original.st_size and skill.read_bytes() == before):
-                skill.unlink()
+                _replace_skill(skill, before, None)
                 settings['skillOwned'] = False
                 _save(state_path, settings)
         result = {'state': 'disabled', 'enabled': False, 'cache': 'preserved', 'projectFiles': 'preserved'}
@@ -378,6 +394,8 @@ def execute(args, source_root, *, expected_folder=None):
                         'node': node, 'skillHash': hashlib.sha256(SKILL.encode()).hexdigest(), 'disabledByUser': False, 'skillOwned': True}
             if 'externalSources' in previous:
                 settings['externalSources'] = previous['externalSources']
+            if 'externalSourceKinds' in previous:
+                settings['externalSourceKinds'] = previous['externalSourceKinds']
             if 'revision' in previous:
                 settings['revision'] = previous['revision']
         elif not settings or not settings['enabled']:
@@ -403,7 +421,7 @@ def execute(args, source_root, *, expected_folder=None):
                 with _settings_lock(folder):
                     _check_workspace(root, folder)
                     current = _load(state_path)
-                    observation = (jev.advise(root, args.question, candidates) if current == settings and current['enabled']
+                    observation = (jev.advise(root, args.question, candidates) if current == settings and retrieval_ready(root, current)
                                    else {'state': 'preferences-changed'})
             except (OSError, ValueError):
                 observation = {'state': 'unavailable'}
@@ -420,14 +438,13 @@ def execute(args, source_root, *, expected_folder=None):
                 if current != previous:
                     return {'state': 'superseded', 'enabled': bool(current and current['enabled']),
                             'guidance': 'A newer retrieval preference was preserved; this build did not change it.'}
-                _check_skill(skill, current)
+                before = _check_skill(skill, current)
                 skill.parent.mkdir(parents=True, exist_ok=True)
                 created = None
                 replaced = None
-                before = skill.read_bytes() if skill.is_file() else None
                 original = skill.stat() if before is not None else None
                 try:
-                    if not skill.exists():
+                    if before is None:
                         with skill.open('x', encoding='utf-8', newline='\n') as stream:
                             metadata = os.fstat(stream.fileno())
                             created = (metadata.st_dev, metadata.st_ino)
@@ -439,7 +456,7 @@ def execute(args, source_root, *, expected_folder=None):
                     if replaced is not None:
                         try:
                             checked_path(skill)
-                            if skill.stat() == replaced and skill.read_bytes() == SKILL.encode() and _load(state_path) == current:
+                            if os.path.samestat(skill.stat(), replaced) and skill.read_bytes() == SKILL.encode() and _load(state_path) == current:
                                 _replace_skill(skill, SKILL.encode(), before, restore=original)
                         except (OSError, ValueError):
                             pass
@@ -449,7 +466,7 @@ def execute(args, source_root, *, expected_folder=None):
                             metadata = skill.stat()
                             if ((metadata.st_dev, metadata.st_ino) == created and skill.read_bytes() == SKILL.encode()
                                     and _load(state_path) == current):
-                                skill.unlink()
+                                _replace_skill(skill, SKILL.encode(), None)
                         except (OSError, ValueError):
                             pass
                     raise
@@ -462,7 +479,7 @@ def execute(args, source_root, *, expected_folder=None):
             try:
                 with _settings_lock(folder):
                     _check_workspace(root, folder)
-                    if _load(state_path) != settings:
+                    if _load(state_path) != settings or not retrieval_ready(root, settings):
                         raise ValueError('Retrieval preferences changed during the query; repeat if needed.')
                     remaining = args.timeout - (time.monotonic() - started)
                     if remaining <= 0:

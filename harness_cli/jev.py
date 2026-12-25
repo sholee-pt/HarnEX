@@ -14,7 +14,7 @@ import time
 from types import SimpleNamespace
 
 from .locking import process_alive, state_lock
-from .graft import _load, _save, _settings_lock, previous_workspace, storage
+from .graft import _load, _save, _settings_lock, previous_workspace, retrieval_ready, storage
 from .paths import checked_path, project_root
 from .jev_auth import resolve
 
@@ -128,7 +128,7 @@ def automatic(root, source_root):
         if previous_workspace(root, path.parent.parent):
             return {'state': 'off', 'mode': 'off', 'guidance': 'Project identity changed or is unverified. Use harnex jev enable to opt in again.'}
         graft = _load(checked_path(storage(root) / 'settings.json'))
-        if not graft or not graft['enabled']:
+        if not retrieval_ready(root, graft):
             return {'state': 'unavailable', 'guidance': 'Jev setup requires enabled Graft; ordinary search remains available.'}
     args = SimpleNamespace(project=root, jev_action='enable', mode='shadow', model=MODEL, daily_calls=20)
     result = execute(args, source_root, preserve_existing=True, expected_path=path)
@@ -156,7 +156,7 @@ def execute(args, source_root, *, preserve_existing=False, expected_path=None):
     if action != 'status':
         if action == 'enable':
             graft = _load(checked_path(path.parent.parent / 'settings.json'))
-            if not graft or not graft['enabled']:
+            if not retrieval_ready(root, graft):
                 raise ValueError('Enable Graft for this project first')
             if not re.fullmatch(r'jev-\d+\.\d+\.\d+', args.model) or not 1 <= args.daily_calls <= 100:
                 raise ValueError('Use a versioned Jev model and daily calls from 1 to 100')
@@ -295,10 +295,23 @@ def advise(root, question, candidates):
                     state.update(day=day, callsToday=0)
                 if state['callsToday'] >= state['dailyCalls']:
                     return {'state': 'budget-exhausted'}
+                settings = checked_path(path.parent.parent / 'settings.json')
+                preferences = _load(settings)
+                if not retrieval_ready(root, preferences):
+                    return {'state': 'preferences-changed'}
                 state['callsToday'] += 1
                 state['metrics']['calls'] += 1
                 _save(path, state)  # Reserve budget even if the child is interrupted.
                 if path != _path(root):
+                    return {'state': 'preferences-changed'}
+                try:
+                    ready = _load(checked_path(settings)) == preferences and retrieval_ready(root, preferences)
+                except (OSError, ValueError):
+                    ready = False
+                if not ready:
+                    state['callsToday'] -= 1
+                    state['metrics']['calls'] -= 1
+                    _save(path, state)
                     return {'state': 'preferences-changed'}
                 start = time.monotonic()
                 try:

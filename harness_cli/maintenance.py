@@ -32,8 +32,9 @@ def register(commands):
     observe = actions.add_parser('observe', help='Record a related outcome without claiming measured benefit.')
     for name in ('change', 'observation', 'revision', 'outcome', 'source'):
         observe.add_argument('--' + name, required=True)
-    for name in ('model', 'effort', 'category', 'runtime'):
+    for name in ('model', 'effort', 'category'):
         observe.add_argument('--' + name)
+    observe.add_argument('--runtime', dest='observed_runtime', help='Observed Codex version for this work item. Omit if unknown.')
     resolve = actions.add_parser('resolve', help='Review a change or roll back with a verified prior skill plan.')
     resolve.add_argument('--change', required=True)
     resolve.add_argument('--decision', choices=('keep', 'rollback'), required=True)
@@ -71,13 +72,15 @@ def helper(source_root, root, arguments, *, capture=True):
 
 
 def _hook_snapshot(path):
-    from .hook_state import MAX_HOOK_BYTES
+    """Read hook files within their inspection and recovery limits."""
+    from .hook_state import snapshot_limit
     checked_path(path)
     if not path.exists():
         return None
+    limit = snapshot_limit(path)
     with path.open('rb') as stream:
-        content = stream.read(MAX_HOOK_BYTES + 1)
-    if len(content) > MAX_HOOK_BYTES:
+        content = stream.read(limit + 1)
+    if len(content) > limit:
         raise ValueError('Existing hook configuration is too large; preserve it for manual review')
     return content
 
@@ -198,7 +201,7 @@ def install_hooks(source_root, *, codex_home=None, tool_home=None):
         saved['trust'] = trust
     receipt_changed = original_receipt is None or json.loads(original_receipt) != saved
     changes = ([(path, value, original)] if changed else []) + ([(receipt, saved, original_receipt)] if receipt_changed else [])
-    from .hook_state import check_size, encoded
+    from .hook_state import check_size, encoded, replace_file
     for _, content, _ in changes:
         check_size(encoded(content))
     applied = []
@@ -217,11 +220,7 @@ def install_hooks(source_root, *, codex_home=None, tool_home=None):
             if target == path and _hook_snapshot(receipt) != original_receipt:
                 continue
             if _hook_snapshot(target) == written and os.path.samestat(identity, target.stat()):
-                if before_bytes is None:
-                    target.unlink()
-                else:
-                    from .shell import _replace_profile
-                    _replace_profile(target, written, before_bytes)
+                replace_file(target, written, before_bytes)
         raise
     return {'changed': changed, 'trust': 'native-review-required', 'path': str(path)}
 
@@ -249,7 +248,7 @@ def removal_plan(data_root, *, codex_home=None, installed=None):
     if not receipt.is_file():
         return {'state': 'absent'}
     from .distribution import installed_status
-    from .hook_state import check_size, encoded, receipt as read_receipt, restore_trust
+    from .hook_state import check_size, encoded, receipt as read_receipt, restore_trust, snapshot_limit
     original_receipt = _hook_snapshot(receipt)
     if original_receipt is None:
         return {'state': 'absent'}
@@ -308,8 +307,8 @@ def removal_plan(data_root, *, codex_home=None, installed=None):
     if preserved:
         warnings.append('Customized or duplicate hook definitions were preserved in hooks.json. Review /hooks for stale HarnEX commands after removal.')
     changes.append((receipt, original_receipt, None))
-    for _, _, after in changes:
-        check_size(after)
+    for target, _, after in changes:
+        check_size(after, limit=snapshot_limit(target))
     return {'state': 'remove', 'handlers': removed, 'changes': changes, 'warnings': warnings}
 
 
@@ -375,7 +374,7 @@ def run(args, source_root):
             names = ('change', 'decision', 'plan') if args.maintenance_action == 'resolve' else (
                 'change', 'observation', 'revision', 'outcome', 'source', 'model', 'effort', 'category', 'runtime')
             for name in names:
-                value = getattr(args, name, None)
+                value = getattr(args, 'observed_runtime' if name == 'runtime' else name, None)
                 if value is not None:
                     arguments += ['--' + name, str(value)]
         result = helper(source_root, args.project, arguments)

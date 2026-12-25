@@ -137,6 +137,30 @@ class CheckpointTests(unittest.TestCase):
                     self.assertIn('inputs-changed' if filename.endswith('.in') else 'outputs-changed', result['report']['pending']['alpha'])
                 path.write_bytes(before)
 
+    def test_late_observation_cannot_reactivate_a_quiescent_attempt(self):
+        """Reject delayed stop requests without blocking subsequent retries."""
+        for terminal in ('idle', 'stopped', 'closed'):
+            with self.subTest(terminal=terminal):
+                self.call('start', task='alpha')
+                self.call('quiesce', task='alpha', observed=terminal)
+                self.call('quiesce', task='alpha', observed=terminal)
+                before = (self.store / 'checkpoint.json').read_bytes()
+                with self.assertRaisesRegex(ValueError, 'delayed observation'):
+                    self.call('quiesce', task='alpha', observed='stop-requested')
+                self.assertEqual((self.store / 'checkpoint.json').read_bytes(), before)
+        self.assertEqual(self.call('remove')['removed'], 'first')
+
+    def test_matching_task_names_do_not_imply_a_matching_plan(self):
+        """Compare task contracts separately from mutable file fingerprints."""
+        self.assertTrue(self.call('status')['planMatchesRun'])
+        (self.root / 'alpha.in').write_bytes(b'new data')
+        self.assertTrue(self.call('status')['planMatchesRun'])
+        self.plan['tasks'][0]['context'] = {'toolchain': 'b' * 64}
+        report = self.call('status')
+        self.assertFalse(report['planMatchesRun'])
+        self.assertFalse(report['complete'])
+        self.assertIn('contract-changed', report['pending']['alpha'])
+
     def test_result_does_not_release_writer_and_stop_request_is_not_stop(self):
         self.call('start', task='alpha')
         (self.root / 'alpha.out').write_text('ok')

@@ -282,7 +282,10 @@ class MeasurementTests(unittest.TestCase):
 class JsonlCaptureTests(unittest.TestCase):
     def test_windows_managed_native_binary_wins_over_cmd_and_is_used_for_both_checks(self):
         """Resolve the approved managed executable before consulting any launcher."""
-        executable = str(REPO_ROOT / "fixture codex.exe")
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        executable = str(Path(directory.name) / "fixture codex.exe")
+        Path(executable).touch()
         environment = {"PATH": "", "HARNESS_EVAL_CODEX_EXE": executable}
         result = mock.Mock(stdout="--json --ephemeral --ignore-user-config --ignore-rules --sandbox --cd")
         with mock.patch.object(capture.os, "name", "nt"), mock.patch.object(capture.subprocess, "run", return_value=result) as run:
@@ -291,13 +294,34 @@ class JsonlCaptureTests(unittest.TestCase):
             with self.assertRaisesRegex(capture.CaptureError, "batch launcher"):
                 capture.resolve_codex("explicit.cmd", environment)
 
+    def test_windows_preflight_never_falls_back_to_the_current_directory(self):
+        """Resolve an existing executable using only absolute Windows search entries."""
+        with tempfile.TemporaryDirectory() as directory:
+            executable = Path(directory) / "codex.exe"
+            executable.touch()
+            with mock.patch.object(capture.os, "name", "nt"), mock.patch.object(capture.subprocess, "run") as run:
+                for binary in ("codex", "./codex.exe", str(executable.parent / "missing.exe")):
+                    with self.assertRaisesRegex(capture.CaptureError, "Cannot resolve"):
+                        capture.codex_preflight(binary, environment={"PATH": "."})
+                run.assert_not_called()
+                self.assertEqual(capture.resolve_codex("codex", {"PATH": directory}), str(executable))
+
+    def test_preflight_requires_complete_option_names(self):
+        """Reject prefix lookalikes while accepting native option syntax."""
+        flags = "--jsonl --ephemeral-off --ignore-user-config-old --ignore-rules-off --sandbox-mode --cd-other"
+        with mock.patch.object(capture.subprocess, "run", return_value=mock.Mock(stdout=flags)) as run:
+            with self.assertRaisesRegex(capture.CaptureError, "missing required flags: --cd, --ephemeral"):
+                capture.codex_preflight(sys.executable)
+            run.return_value.stdout = "--json, --ephemeral --ignore-user-config --ignore-rules --sandbox=MODE -C, --cd DIR"
+            self.assertEqual(capture.codex_preflight(sys.executable), run.return_value.stdout)
+
     def test_normal_capture_checks_cleanup_instead_of_assuming_success(self):
         popen = subprocess.Popen
         def child(command, **options):
             return popen([sys.executable, '-B', '-c', 'import sys; sys.stdin.read(); print(\'{"type":"turn.completed"}\')'], **options)
         with tempfile.TemporaryDirectory() as directory:
             with mock.patch.object(capture, 'codex_preflight', return_value='fixture'), mock.patch.object(capture.subprocess, 'Popen', side_effect=child), mock.patch.object(capture, '_terminate_process_tree', return_value=False) as cleanup:
-                summary, exit_code, _, verified, _ = capture.run_codex_jsonl(repository=Path(directory), prompt='fixture', sandbox='read-only', timeout_seconds=10)
+                summary, exit_code, _, verified, _ = capture.run_codex_jsonl(repository=Path(directory), prompt='fixture', sandbox='read-only', timeout_seconds=10, codex_binary=sys.executable)
             self.assertEqual(summary.completion, 'completed')
             self.assertEqual(exit_code, 0)
             self.assertFalse(verified)
@@ -329,7 +353,7 @@ class JsonlCaptureTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             try:
                 with mock.patch.object(capture, 'codex_preflight', return_value='fixture'), mock.patch.object(capture.subprocess, 'Popen', side_effect=child):
-                    summary, _, elapsed, cleanup, _ = capture.run_codex_jsonl(repository=Path(directory), prompt='x' * (1024 * 1024), sandbox='read-only', timeout_seconds=1)
+                    summary, _, elapsed, cleanup, _ = capture.run_codex_jsonl(repository=Path(directory), prompt='x' * (1024 * 1024), sandbox='read-only', timeout_seconds=1, codex_binary=sys.executable)
                 self.assertEqual(summary.completion, 'interrupted')
                 self.assertEqual(cleanup, os.name != 'nt')
                 self.assertLess(elapsed, 15000)
@@ -353,7 +377,7 @@ class JsonlCaptureTests(unittest.TestCase):
                 try:
                     with mock.patch.object(capture, 'codex_preflight', return_value='fixture'), mock.patch.object(capture.subprocess, 'Popen', side_effect=child), mock.patch.object(capture.JsonlAccumulator, 'feed', side_effect=error):
                         with self.assertRaises(error):
-                            capture.run_codex_jsonl(repository=Path(directory), prompt='fixture', sandbox='read-only', timeout_seconds=10)
+                            capture.run_codex_jsonl(repository=Path(directory), prompt='fixture', sandbox='read-only', timeout_seconds=10, codex_binary=sys.executable)
                     self.assertIsNotNone(children[0].poll())
                     self.assertTrue(children[0].stdin.closed)
                     self.assertTrue(children[0].stdout.closed)

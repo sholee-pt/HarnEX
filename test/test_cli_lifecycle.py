@@ -53,7 +53,7 @@ class LifecycleTests(unittest.TestCase):
         (self.root / ".harness/manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
 
     def interrupt(self, *, rollback_fails=True, destination_index=1):
-        original = os.replace
+        original = harness_state.move_exclusive
         failed = False
 
         def replace(source, destination):
@@ -66,7 +66,7 @@ class LifecycleTests(unittest.TestCase):
                 raise OSError("injected rollback interruption")
             return original(source, destination)
 
-        with mock.patch.object(lifecycle.os, "replace", side_effect=replace):
+        with mock.patch.object(harness_state, "move_exclusive", side_effect=replace):
             with self.assertRaises(lifecycle.LifecycleError):
                 self.remove(dry_run=False)
 
@@ -280,7 +280,7 @@ class LifecycleTests(unittest.TestCase):
         self.install()
         self.generate()
         before = files(self.root)
-        replace = os.replace
+        replace = harness_state.move_exclusive
         failed = False
 
         def fail(source, destination):
@@ -290,10 +290,61 @@ class LifecycleTests(unittest.TestCase):
                 raise OSError("generator move failed")
             return replace(source, destination)
 
-        with mock.patch.object(lifecycle.os, "replace", side_effect=fail):
+        with mock.patch.object(harness_state, "move_exclusive", side_effect=fail):
             with self.assertRaises(lifecycle.LifecycleError):
                 self.remove(include_generator=True, dry_run=False)
         self.assertEqual(files(self.root), before)
+
+    def test_concurrent_destination_survives_removal_and_rollback_publication(self):
+        """Keep both user versions and the journal even if publication loses a race."""
+        self.generate()
+        pointer = self.root / "AGENTS.md"
+        pointer.write_bytes(b"prefix\n" + pointer.read_bytes())
+        before = files(self.root)
+        move = harness_state.move_exclusive
+        for origin in ("staged-", "backup-"):
+            with self.subTest(origin=origin):
+                if origin == "backup-":
+                    self.interrupt(destination_index=2)
+
+                def conflict(source, destination):
+                    """Create an unrelated document at the last possible moment."""
+                    if destination == pointer and source.name.startswith(origin):
+                        pointer.write_bytes(b"new instructions")
+                    move(source, destination)
+
+                with mock.patch.object(harness_state, "move_exclusive", side_effect=conflict):
+                    with self.assertRaises((ValueError, OSError)):
+                        (self.remove if origin == "staged-" else self.recover)(dry_run=False)
+                self.assertEqual(pointer.read_bytes(), b"new instructions")
+                journal = json.loads((self.root / lifecycle.JOURNAL).read_bytes())
+                backup = lifecycle._backup(self.root, journal, 1)
+                self.assertEqual(backup.read_bytes(), before["AGENTS.md"][0])
+                with self.assertRaisesRegex(ValueError, "preserving"):
+                    self.recover(dry_run=False)
+                pointer.unlink()
+                self.assertEqual(self.recover(dry_run=False)["state"], "rolled-back")
+                self.assertEqual(files(self.root), before)
+
+    def test_rollback_checks_the_displaced_document_after_the_move(self):
+        """Return a last-moment edit instead of overwriting it with the backup."""
+        self.generate()
+        self.interrupt(destination_index=2)
+        pointer = self.root / "AGENTS.md"
+        move = harness_state.move_exclusive
+
+        def edit(source, destination):
+            """Change the document after the rollback precondition check."""
+            if source == pointer:
+                pointer.write_bytes(b"user edit")
+            move(source, destination)
+
+        with mock.patch.object(harness_state, "move_exclusive", side_effect=edit):
+            with self.assertRaisesRegex(ValueError, "changed during rollback"):
+                self.recover(dry_run=False)
+        self.assertEqual(pointer.read_bytes(), b"user edit")
+        journal = json.loads((self.root / lifecycle.JOURNAL).read_bytes())
+        self.assertIn(b"<!-- harness:begin -->", lifecycle._backup(self.root, journal, 1).read_bytes())
 
     def test_interrupted_removal_has_separate_journal_and_recovers_exactly(self):
         self.generate()

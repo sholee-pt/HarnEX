@@ -53,6 +53,30 @@ class LocalControls(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.sent[-1]['params']['turn']['status'], 'completed')
         self.assertIn('local command', self.sent[2]['params']['item']['text'] + self.sent[3]['params']['delta'])
 
+    async def test_nested_maintenance_commands_bind_the_project_before_the_action(self):
+        """Pass native relay arguments through the actual CLI parser without running any action."""
+        from harness_cli.main import build_parser
+        parser = build_parser(REPO)
+        operations = [
+            ['clear', '--yes'], ['recover-session', '--session-ref', 'all', '--yes'],
+            ['begin', '--evidence', 'README.md'],
+            ['observe', '--change', 'change', '--revision', 'revision', '--outcome', 'failed',
+             '--source', 'verification', '--observation', 'work', '--runtime', '0.130.0'],
+        ]
+        for arguments in operations:
+            with self.subTest(arguments=arguments):
+                spawn = 'harness_cli.windows_job.spawn' if os.name == 'nt' else 'asyncio.create_subprocess_exec'
+                with mock.patch(spawn, new=mock.AsyncMock(side_effect=OSError('fixture'))) as process:
+                    with self.assertRaisesRegex(OSError, 'fixture'):
+                        await self.controls.execute('thread', 'turn', self.root, 'maintenance', arguments)
+                parsed = parser.parse_args(list(process.call_args.args[3:]))
+                self.assertEqual(parsed.project, self.root)
+                self.assertEqual(parsed.maintenance_action, arguments[0])
+                if arguments[0] == 'observe':
+                    self.assertEqual(parsed.observed_runtime, '0.130.0')
+        with self.assertRaisesRegex(ValueError, 'terminal CLI'):
+            await self.controls.execute('thread', 'turn', self.root, 'maintenance', ['--runtime', 'claude'])
+
     async def test_ordinary_input_is_untouched_and_busy_controls_are_refused(self):
         value = self.request('Read README')
         before = json.dumps(value)

@@ -8,7 +8,7 @@ Read this reference when status or apply reports `.harness/transaction.json`.
 2. 스테이징과 백업 전에 공유 프로젝트의 저널 경로를 배타적으로 생성하고 `preparing` 상태를 기록할 것. 다른 작업의 저널이 이미 있으면 중단할 것.
 3. It writes desired outputs under `.harness/transactions/<id>/staged/`, copies update targets under `backups/`, records original and desired permission modes, and marks the journal `prepared`.
 4. 새 파일을 게시하기 전에 해당 파일의 식별 정보를 기록하고, 실제로 반영한 순서대로 적용 목록을 갱신할 것.
-5. It replaces `.harness/manifest.json` last, marks the transaction `committed`, and removes the journal workspace.
+5. `.harness/manifest.json`을 마지막에 기록하고 생성 근거, 활성 지침, 유지한 파일과 기록한 결과를 다시 검증할 것. 변경이 감지되면 외부 편집은 보존하고 해당 트랜잭션이 작성한 결과만 되돌릴 것. 검증에 성공하면 `committed`로 표시하고 저널 작업 공간을 정리할 것.
 
 An ordinary write error triggers rollback in the same process. A process termination, machine restart, or cleanup failure may leave the journal for the next run.
 
@@ -49,5 +49,7 @@ harnex helper harness_apply --root <repo-root> --clean-orphaned-transaction
 This command refuses to run when a journal exists and does not modify generated target files.
 
 ## Manual conflict handling
+
+적용 전에 원본 파일이 사라지거나 내용 또는 권한이 변경되면 자동 정리를 중단하고 `.harness/transaction.json`과 `.harness/transactions/<id>/backups/`를 보존할 것. 원본과 외부 변경을 별도로 확보한 뒤 복구할 파일을 사용자와 확인할 것. 저널에 기록된 원본과 권한을 복원한 뒤 `--recover`를 실행할 것.
 
 충돌을 우회하기 위해 저널이나 백업을 삭제하지 말 것. 외부 수정본과 복구 자료를 별도 보존할 것. 새 파일 생성에는 Linux 하드 링크 또는 Windows의 덮어쓰기 없는 이동을 사용함. 기존 파일 갱신에는 Linux의 원자적 파일 교환 또는 Windows의 `ReplaceFileW`가 필요함. 공유 파일시스템이 이를 지원하지 않으면 강제로 덮어쓰지 말 것. 원본과 현재 상태를 검토한 뒤 복구하고, 새 계획을 생성하기 전에 보류 중인 트랜잭션이 없는지 확인할 것.

@@ -147,11 +147,12 @@ def trust(command, root, path, expected_command, progress):
         if any(maintenance._hook_snapshot(target) != content for target, content in snapshots.items()):
             raise ValueError('Hook definitions changed during setup; retry init or use /hooks')
         if edits:
-            from .hook_state import begin_trust, encoded, finish_trust, receipt, replace_file
+            from .hook_state import begin_trust, check_trust_capacity, encoded, finish_trust, receipt, replace_file
             ownership = checked_path(path.parent / 'harness-maintenance-hooks.json')
             before = maintenance._hook_snapshot(config_path)
             original_receipt = snapshots[ownership]
             pending = begin_trust(receipt(original_receipt), before, edits)
+            check_trust_capacity(pending, before, edits)
             intent = encoded(pending)
             replace_file(ownership, original_receipt, intent)
             snapshots[ownership] = intent

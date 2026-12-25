@@ -370,6 +370,95 @@ class ReinstallTests(unittest.TestCase):
         self.assertEqual(profile.read_bytes(), edited)
 
 
+class RuntimeActivationTests(unittest.TestCase):
+    def setUp(self):
+        """Use synthetic release and runtime bytes without starting Conda or pip."""
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.base = Path(temporary.name).resolve()
+        self.data, self.runtime, self.binary = (self.base / name for name in ('tool', 'runtime', 'bin'))
+        self.source = source(self.base / 'source', '9.10')
+        self.prefix = self.runtime / 'envs/harness'
+        self.prefix.mkdir(parents=True)
+        self.python = self.prefix / 'python.exe'
+        self.python.write_bytes(b'fixture')
+        (self.runtime / footprint.MARKER).write_bytes(footprint.marker(self.data))
+        for patch in (mock.patch.object(sys, 'prefix', str(self.prefix)), mock.patch.object(sys, 'executable', str(self.python)),
+                      mock.patch.object(footprint, '_windows_registration', return_value={}), mock.patch.object(main, '_environment')):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def install(self):
+        """Invoke only the CLI installation step with a fixture interpreter."""
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as error:
+            code = main.main(['install', '--no-modify-path', '--existing', 'reuse', '--owned-runtime', str(self.runtime),
+                              '--fresh-runtime', '--data-dir', str(self.data), '--bin-dir', str(self.binary)], source_root=self.source)
+        return code, error.getvalue()
+
+    def interrupt(self, filename, after=False):
+        """Interrupt a specific publication boundary during the first install."""
+        write = dist._write_json
+        def interrupted(path, value, **kwargs):
+            """Simulate process interruption while preserving a durable journal."""
+            if path.name != filename or after:
+                result = write(path, value, **kwargs)
+            if path.name == filename:
+                raise OSError('injected interruption')
+            return result
+        with mock.patch.object(dist, '_write_json', side_effect=interrupted):
+            code, error = self.install()
+        self.assertEqual(code, 1, error)
+        self.assertIn('injected interruption', error)
+        self.assertTrue((self.data / dist.RUNTIME_ACTIVATION).exists())
+
+    def test_output_failure_leaves_active_runtime_attached(self):
+        """The first status print must happen after both ownership and activation."""
+        from harness_cli import presentation
+        with mock.patch.object(presentation, 'report', side_effect=OSError('broken output')):
+            code, error = self.install()
+        self.assertEqual(code, 1, error)
+        self.assertIn('broken output', error)
+        self.assertTrue((self.data / 'active.json').is_file())
+        self.assertEqual(footprint.record(self.runtime, self.data, attach=False), dist._read_json(self.data / 'runtime.json'))
+        self.assertFalse((self.data / dist.RUNTIME_ACTIVATION).exists())
+
+    def test_retry_before_reference_never_reinventories(self):
+        """A retry must preserve later additions and use the original receipt."""
+        self.interrupt('runtime.json')
+        self.assertFalse((self.data / 'active.json').exists())
+        (self.prefix / 'user').write_bytes(b'keep')
+        self.assertEqual(self.install(), (0, ''))
+        reference = dist._read_json(self.data / 'runtime.json')
+        self.assertNotIn('envs/harness/user', footprint.inspect(reference, self.data)['files'])
+        self.assertFalse((self.data / dist.RUNTIME_ACTIVATION).exists())
+
+    def test_retry_before_pointer(self):
+        """Resume with the validated reference already attached."""
+        self.interrupt('active.json')
+        before = (self.data / 'runtime.json').read_bytes()
+        self.assertEqual(self.install(), (0, ''))
+        self.assertEqual((self.data / 'runtime.json').read_bytes(), before)
+
+    def test_retry_after_pointer(self):
+        """Finish a committed pointer without replacing either ownership file."""
+        self.interrupt('active.json', after=True)
+        self.assertEqual(self.install(), (0, ''))
+        self.assertFalse((self.data / dist.RUNTIME_ACTIVATION).exists())
+
+    def test_damaged_state_blocks_recovery(self):
+        """Preserve a different launcher, journal, reference or inventory on retry."""
+        self.interrupt('active.json')
+        for path in (self.python, self.data / 'launcher.py', self.data / dist.RUNTIME_ACTIVATION, self.data / 'runtime.json',
+                     self.runtime / footprint.RECEIPT, self.runtime / footprint.MARKER):
+            with self.subTest(file=path.name):
+                saved = path.read_bytes()
+                path.write_bytes(b'changed')
+                before = files(self.base)
+                self.assertEqual(self.install()[0], 1)
+                self.assertEqual(files(self.base), before)
+                path.write_bytes(saved)
+
+
 class RuntimeOwnershipTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -390,6 +479,82 @@ class RuntimeOwnershipTests(unittest.TestCase):
 
     def plan(self):
         return footprint.inspect(self.reference, self.data)
+
+    def test_transport_receipt_only_adds_staged_wheel_and_preserves_user_files(self):
+        """Check supplemental ownership without changing the original inventory."""
+        from harness_cli import auto_relay
+        site = self.runtime / footprint.SITE_PACKAGES
+        site.mkdir(parents=True)
+        user = site / 'mine.py'
+        user.write_bytes(b'keep')
+        before = (self.data / 'runtime.json').read_bytes()
+        def prepare(*, target):
+            """Fake only the pip subprocess's output files."""
+            for name in ('websockets/asyncio/server.py', 'websockets-15.0.1.dist-info/METADATA', 'bin/websockets.exe'):
+                path = target / name
+                path.parent.mkdir(parents=True)
+                path.write_bytes(b'staged')
+        with mock.patch.object(sys, 'prefix', str(self.prefix)), mock.patch.object(auto_relay, 'dependency', side_effect=[ValueError(), None, None]), \
+                mock.patch.object(auto_relay, 'install_transport', side_effect=prepare) as stage:
+            footprint.prepare_windows_transport(self.data, self.runtime)
+            footprint.prepare_windows_transport(self.data, self.runtime)
+            stage.assert_called_once()
+        self.assertEqual((self.data / 'runtime.json').read_bytes(), before)
+        plan = footprint.include_transport(self.plan(), self.data)
+        server = site / 'websockets/asyncio/server.py'
+        self.assertIn(server.relative_to(self.runtime).as_posix(), plan['files'])
+        self.assertNotIn(user.relative_to(self.runtime).as_posix(), plan['files'])
+        if os.name == 'nt':
+            with mock.patch.object(self, 'plan', return_value=plan):
+                self.windows_cleanup()
+            self.assertFalse(server.exists())
+            self.assertFalse((site / 'websockets-15.0.1.dist-info').exists())
+            self.assertEqual(user.read_bytes(), b'keep')
+
+    def test_transport_preserves_incompatible_existing_directory(self):
+        """Never replace or claim an unrelated pre-existing package."""
+        from harness_cli import auto_relay
+        existing = self.runtime / footprint.SITE_PACKAGES / 'websockets'
+        existing.mkdir(parents=True)
+        (existing / 'user').write_bytes(b'keep')
+        with mock.patch.object(sys, 'prefix', str(self.prefix)), mock.patch.object(auto_relay, 'dependency', side_effect=ValueError()), \
+                mock.patch.object(auto_relay, 'install_transport') as stage, self.assertRaisesRegex(ValueError, 'incompatible'):
+            footprint.prepare_windows_transport(self.data, self.runtime)
+        stage.assert_not_called()
+        self.assertFalse((self.data / footprint.TRANSPORT).exists())
+        self.assertEqual((existing / 'user').read_bytes(), b'keep')
+
+    def test_transport_recovers_interrupted_publication(self):
+        """Recover a split package and a failed final receipt write without a second pip run."""
+        from harness_cli import auto_relay
+        site = self.runtime / footprint.SITE_PACKAGES
+        site.mkdir(parents=True)
+        def prepare(*, target):
+            """Supply an isolated wheel fixture."""
+            for name in ('websockets/asyncio/server.py', 'websockets-15.0.1.dist-info/METADATA'):
+                path = target / name
+                path.parent.mkdir(parents=True)
+                path.write_bytes(b'staged')
+        rename = Path.rename
+        def interrupt(path, target):
+            """Fail the second move after publishing the package directory."""
+            if path.name == footprint.TRANSPORT_DIRS[1]:
+                raise OSError('second move failed')
+            return rename(path, target)
+        with mock.patch.object(sys, 'prefix', str(self.prefix)), mock.patch.object(auto_relay, 'dependency', side_effect=[ValueError(), None]), \
+                mock.patch.object(auto_relay, 'install_transport', side_effect=prepare) as stage:
+            with mock.patch.object(Path, 'rename', interrupt), self.assertRaisesRegex(OSError, 'second move'):
+                footprint.prepare_windows_transport(self.data, self.runtime)
+            self.assertTrue((self.data / footprint.PENDING_TRANSPORT).is_file())
+            self.assertTrue((site / 'websockets').is_dir())
+            self.assertFalse((site / footprint.TRANSPORT_DIRS[1]).exists())
+            with mock.patch.object(dist, '_write_json', side_effect=OSError('receipt failed')), self.assertRaisesRegex(OSError, 'receipt failed'):
+                footprint.prepare_windows_transport(self.data, self.runtime)
+            footprint.prepare_windows_transport(self.data, self.runtime)
+            stage.assert_called_once()
+        self.assertFalse((self.data / footprint.PENDING_TRANSPORT).exists())
+        self.assertTrue((self.data / footprint.TRANSPORT).is_file())
+        self.assertFalse(list(site.glob('.transport-*')))
 
     def test_record_is_idempotent_and_does_not_claim_later_files(self):
         before = files(self.data), (self.runtime / footprint.RECEIPT).read_bytes()

@@ -127,6 +127,30 @@ class TransactionConcurrencyTests(unittest.TestCase):
                 transaction.recover_transaction(self.root)
             self.assertEqual(backup.read_bytes(), b'original')
 
+    def test_prepared_apply_preserves_backups_after_external_loss_or_edit(self):
+        """A pre-apply refusal must not destroy an irreplaceable original."""
+        target = self.root / 'AGENTS.md'
+        for changed in (None, b'external edit'):
+            with self.subTest(changed=changed):
+                target.write_bytes(b'original')
+                modes = {target.name: harness_state.current_mode(target)}
+                journal = transaction.prepare_transaction(self.root, {target.name: 'new'}, {target.name: 'update'},
+                    {target.name: harness_state.digest_bytes(target.read_bytes())}, modes, modes, [])
+                backup = self.root / journal['operations'][0]['backup']
+                if changed is None:
+                    target.unlink()
+                else:
+                    target.write_bytes(changed)
+                with self.assertRaisesRegex(transaction.TransactionError, 'Automatic cleanup refused.*--recover'):
+                    transaction.apply_transaction(self.root, journal)
+                self.assertEqual(backup.read_bytes(), b'original')
+                self.assertEqual(transaction.load_journal(self.root), journal)
+                with self.assertRaisesRegex(transaction.TransactionError, 'before application began'):
+                    transaction.recover_transaction(self.root)
+                self.assertEqual(target.read_bytes() if target.exists() else None, changed)
+                target.write_bytes(backup.read_bytes())
+                self.assertTrue(transaction.recover_transaction(self.root)['cleaned'])
+
     def test_cleanup_preserves_unknown_notes_and_changed_backups(self):
         """Keep all recovery data until unknown or changed workspace files are resolved."""
         target = self.root / 'AGENTS.md'

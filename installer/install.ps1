@@ -137,14 +137,19 @@ $freshRuntime = $false
 $defaultRuntime = "$DataDir-runtime"
 $runtimeReference = Join-Path $DataDir 'runtime.json'
 $requestedRuntime = if ($CondaHome) { [IO.Path]::GetFullPath($CondaHome) } else { $defaultRuntime }
-if (Test-Path -LiteralPath $runtimeReference -PathType Leaf) {
+$activation = Join-Path $DataDir '.runtime-activation.json'
+Assert-HarnessPath $activation
+$pendingActivation = Test-Path -LiteralPath $activation -PathType Leaf
+if ($pendingActivation -or (Test-Path -LiteralPath $runtimeReference -PathType Leaf)) {
     Assert-HarnessPath $runtimeReference
-    if ((Get-Item -LiteralPath $runtimeReference -Force).Length -gt 65536) { throw 'Invalid runtime reference size' }
-    $reference = Get-Content -LiteralPath $runtimeReference -Raw -Encoding UTF8 | ConvertFrom-Json
+    $referenceFile = if ($pendingActivation) { $activation } else { $runtimeReference }
+    if ((Get-Item -LiteralPath $referenceFile -Force).Length -gt 65536) { throw 'Invalid runtime reference size' }
+    $reference = Get-Content -LiteralPath $referenceFile -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($pendingActivation) { $reference = $reference.reference }
     $ownedRuntime = $reference.root
     if ($reference.schema -ne 1 -or $reference.receiptSha256 -cnotmatch '^[a-f0-9]{64}$' -or
         $ownedRuntime -isnot [string] -or [IO.Path]::GetFullPath($ownedRuntime) -ine $ownedRuntime -or
-        ($CondaHome -and $requestedRuntime -ine $ownedRuntime -and
+        (($CondaHome -or $pendingActivation) -and $requestedRuntime -ine $ownedRuntime -and
          $ownedRuntime -inotmatch ('^' + [regex]::Escape($requestedRuntime) + '\.retry\.[a-f0-9]{32}$'))) {
         throw 'Invalid or conflicting runtime reference. Existing installation preserved.'
     }
@@ -154,12 +159,19 @@ if (Test-Path -LiteralPath $runtimeReference -PathType Leaf) {
     $marker = Join-Path $ownedRuntime '.harness-runtime-owner'
     Assert-HarnessPath $receipt
     Assert-HarnessPath $marker
-    if (-not (Test-Path -LiteralPath (Join-Path $DataDir 'active.json') -PathType Leaf) -or
+    if ((-not $pendingActivation -and -not (Test-Path -LiteralPath (Join-Path $DataDir 'active.json') -PathType Leaf)) -or
         -not (Test-Path -LiteralPath $receipt -PathType Leaf) -or -not (Test-Path -LiteralPath $marker -PathType Leaf) -or
         (Get-Item -LiteralPath $marker -Force).Length -gt 65536 -or (Get-Item -LiteralPath $receipt -Force).Length -gt 16777216 -or
         (Get-HarnessDigest $receipt) -cne $reference.receiptSha256 -or
         [IO.File]::ReadAllText($marker) -cne "harness-codex runtime v1`n$DataDir`n") {
         throw "Existing runtime could not be verified and was preserved: $ownedRuntime"
+    }
+    if ($pendingActivation) {
+        $interpreter = Join-Path $ownedRuntime 'envs\harness\python.exe'
+        Assert-HarnessPath $interpreter
+        $recover = 'import sys; sys.path.insert(0,sys.argv[1]); from harness_cli.distribution import recover_runtime_activation; recover_runtime_activation(*sys.argv[2:])'
+        & $interpreter -B -c $recover $SourceRoot $DataDir $ownedRuntime $BinDir
+        if ($LASTEXITCODE -ne 0) { throw 'Pending runtime activation could not be verified. Existing files preserved.' }
     }
 } elseif (Test-Path -LiteralPath $runtimeReference) {
     throw "Existing runtime reference preserved: $runtimeReference"
@@ -330,7 +342,12 @@ try {
     if (-not $NoModifyPath -and -not $NoCodexIntegration) {
         # Prepare the transport before the installer seals its runtime inventory.
         $transport = 'import sys; sys.path.insert(0, sys.argv[1]); from harness_cli.auto_relay import dependency; dependency(install=True)'
-        Invoke-HarnessConda run --no-capture-output @environmentSelector $selectedPython -B -c $transport $SourceRoot | Out-Null
+        if ($ownedRuntime -and -not $freshRuntime) {
+            $transport = 'import sys; from pathlib import Path; sys.path.insert(0,sys.argv[1]); from harness_cli.footprint import prepare_windows_transport; prepare_windows_transport(Path(sys.argv[2]),Path(sys.argv[3]))'
+            Invoke-HarnessConda run --no-capture-output @environmentSelector $selectedPython -B -c $transport $SourceRoot $DataDir $ownedRuntime | Out-Null
+        } else {
+            Invoke-HarnessConda run --no-capture-output @environmentSelector $selectedPython -B -c $transport $SourceRoot | Out-Null
+        }
         if ($condaExit -ne 0) { throw "Unable to prepare the Codex transport (exit $condaExit)." }
     }
     $installOutput = Invoke-HarnessConda @installArguments

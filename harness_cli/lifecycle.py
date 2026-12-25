@@ -218,6 +218,8 @@ def _recovery_states(root: Path, journal: dict, helpers, *, committed: bool) -> 
             raise LifecycleError("A removal backup changed; recovery cannot overwrite any files.")
         if staged is not None and not _same(staged, operation["after"]):
             raise LifecycleError("A staged removal replacement changed; recovery cannot overwrite any files.")
+        if backup is not None and original is not None and staged is not None:
+            raise LifecycleError("The destination appeared before publication; preserving it and the removal backup.")
         if committed:
             if not _same(original, operation["after"]):
                 raise LifecycleError("A file changed after removal committed; backup cleanup requires review.")
@@ -294,8 +296,21 @@ def _rollback(root: Path, journal: dict, helpers) -> None:
         path = root / operation["path"]
         if not _same(_file(path, installer), operation["after"] if original is not None else None):
             raise LifecycleError("A file changed immediately before rollback; retaining its backup.")
-        # Replace the known replacement (or absent path) with its original inode.
-        os.replace(_backup(root, journal, index), path)
+        if original is not None:
+            staged = _staged(root, journal, index)
+            state.move_exclusive(path, staged)
+            if not _same(_file(staged, installer), operation["after"]):
+                state.move_exclusive(staged, path)
+                raise LifecycleError("A file changed during rollback; preserving the edit and original backup.")
+            state.sync_directory(staged.parent)
+        try:
+            state.move_exclusive(_backup(root, journal, index), path)
+        except OSError:
+            if original is not None and _file(path, installer) is None:
+                state.move_exclusive(staged, path)
+                state.sync_directory(path.parent)
+                state.sync_directory(staged.parent)
+            raise
         state.sync_directory(path.parent)
         state.sync_directory(_workspace(root, journal))
     journal = _set_state(root, journal, "remove-rolled-back", helpers)
@@ -530,7 +545,7 @@ def remove_project(root: Path, *, source_root: Path, include_generator: bool = F
         for index, replacement in enumerate(replacements):
             if replacement is not None:
                 path = _staged(root, journal, index)
-                state.atomic_write_bytes(path, replacement.data, mode=replacement.mode)
+                state.atomic_write_bytes(path, replacement.data, mode=replacement.mode, create=True)
                 os.utime(path, ns=(replacement.mtime_ns, replacement.mtime_ns))
         for operation in operations:
             if not _same(_file(root / operation["path"], installer), operation["before"]):
@@ -540,11 +555,14 @@ def remove_project(root: Path, *, source_root: Path, include_generator: bool = F
             original = root / operation["path"]
             if not _same(_file(original, installer), operation["before"]):
                 raise LifecycleError("An owned file changed during removal; restoring earlier files.")
-            installer.checked_path(_backup(root, journal, index))
-            os.replace(original, _backup(root, journal, index))
+            backup = installer.checked_path(_backup(root, journal, index))
+            state.move_exclusive(original, backup)
+            if not _same(_file(backup, installer), operation["before"]):
+                state.move_exclusive(backup, original)
+                raise LifecycleError("An owned file changed at removal; preserving the edit.")
             state.sync_directory(workspace)
             if operation["after"] is not None:
-                os.replace(_staged(root, journal, index), original)
+                state.move_exclusive(_staged(root, journal, index), original)
             state.sync_directory(original.parent)
         _recovery_states(root, journal, helpers, committed=True)
         journal = _set_state(root, journal, "remove-committed", helpers)

@@ -691,8 +691,8 @@ def recover_transaction(root: Path, *, expected_id: str | None = None) -> dict:
 
 
 @project_locked
-def apply_transaction(root: Path, journal: dict) -> dict:
-    """Persist the next file identity before exposing its bytes to the project."""
+def apply_transaction(root: Path, journal: dict, *, before_commit=None) -> dict:
+    """Journal each publication and recheck application inputs before committing."""
     validate_journal(root, journal)
     if _require_owner(root, journal) != journal:
         raise TransactionError("transaction journal changed after preparation")
@@ -718,8 +718,16 @@ def apply_transaction(root: Path, journal: dict) -> dict:
                     f"create target appeared after transaction preparation: {operation['path']}"
                 )
             prepared.append((operation, target, desired))
-    except Exception:
-        _cleanup_transaction(root, journal)
+    except Exception as validation_error:
+        try:
+            _verify_originals(root, journal)
+            _cleanup_transaction(root, journal)
+        except (OSError, ValueError) as cleanup_error:
+            raise TransactionError(
+                f"{validation_error}. Automatic cleanup refused: {cleanup_error}. "
+                f"Inspect {JOURNAL_RELATIVE} and preserve {_transaction_relative(journal['transactionId'])} "
+                "before reconciling the originals and running --recover."
+            ) from validation_error
         raise
 
     journal["state"] = "applying"
@@ -754,6 +762,8 @@ def apply_transaction(root: Path, journal: dict) -> dict:
                 raise TransactionError(f"target identity changed at publication: {operation['path']}")
             journal["applied"].append(operation["path"])
             _write_journal(root, journal)
+        if before_commit is not None:
+            before_commit()
         _verify_commit(root, journal)
     except Exception as apply_error:
         try:

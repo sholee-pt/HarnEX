@@ -40,15 +40,27 @@ def select(root, value):
     return path
 
 
-def collect(root, sources):
+def valid_kinds(sources, kinds):
+    """Accept old bindings without a kind, but never infer their original scope."""
+    if (not isinstance(kinds, dict) or not kinds.keys() <= sources.keys()
+            or any(kind not in ('file', 'directory') for kind in kinds.values())):
+        raise ValueError('Invalid external source types; existing settings were preserved.')
+    return kinds
+
+
+def collect(root, sources, *, kinds):
     """Bound reads; never follow nested links, special files or broad unselected roots."""
     files, total, visited, seen = {}, 0, 0, set()
-    for name, location in valid_sources(sources).items():
+    valid_kinds(valid_sources(sources), kinds)
+    for name, location in sources.items():
         # Registration resolves the user's selected alias once. A later redirect
         # of that stored location must not expand what this query can read.
+        if name not in kinds:
+            continue
         source = select(root, checked_path(location))
         if source != Path(location):
             raise ValueError('The registered external source changed location; select it again.')
+        directory = kinds[name] == 'directory'
         pending = [source]
         while pending:
             path = pending.pop()
@@ -61,6 +73,8 @@ def collect(root, sources):
                 raise ValueError('External source contains a nested link; select its intended target explicitly: ' + str(path))
             checked_path(path)
             info = path.stat()
+            if path == source and stat.S_IFMT(info.st_mode) != (stat.S_IFDIR if directory else stat.S_IFREG):
+                raise ValueError(f'External source "{name}" changed type. Review it and run harnex graft add again.')
             if stat.S_ISDIR(info.st_mode):
                 with os.scandir(path) as entries:
                     for entry in entries:
@@ -83,7 +97,7 @@ def collect(root, sources):
             if b'\0' in data:
                 raise ValueError('Binary content is not an external code source.')
             data.decode('utf-8')
-            relative = path.relative_to(source).as_posix() if source.is_dir() else path.name
+            relative = path.relative_to(source).as_posix() if directory else path.name
             key = name + '/' + relative
             files[key] = (data, str(path))
             total += len(data)
@@ -141,7 +155,12 @@ def query(args, source_root, root, folder, settings, result, *, timeout):
                       externalSkipped='output-budget-exhausted', truncated=True)
         return result
     started = time.monotonic()
-    files = collect(root, settings.get('externalSources', {}))
+    sources = settings.get('externalSources', {})
+    kinds = settings.get('externalSourceKinds', {})
+    pending = sorted(sources.keys() - kinds.keys())
+    if pending:
+        result['externalWarning'] = 'Skipped sources without a recorded type. Review and repeat harnex graft add for: ' + ', '.join(pending)
+    files = collect(root, sources, kinds=kinds)
     if not files:
         return result
     tree = snapshot(folder / 'external', files)

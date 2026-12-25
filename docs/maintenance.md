@@ -76,8 +76,16 @@ instructions once per session/policy; UserPromptSubmit supplies them if startup 
 missed. A mode change or compaction refreshes the guidance. Ordinary later turns
 receive no repeated policy text and do not trigger a review without eligible signals.
 
-If the session or child tracking limit is reached, automatic changes stay paused
-even after recorded sessions finish: an unrecorded writer may still be running.
+Before requesting automatic trust, HarnEX checks that the estimated new user configuration
+and ownership receipt each fit within 256 KiB. If either estimate is too large,
+review trust manually in `/hooks`. Native formatting can expand `config.toml`.
+Inspection and cleanup can read up to 1 MiB of that file. Larger files require manual review.
+Concurrent edits during registration or removal interrupt the operation. If the original
+path cannot be restored safely, inspect the displaced file at the reported location.
+
+If the session or child tracking limit is reached, or a start event lacks a usable session or
+child identifier, automatic changes stay paused even after recorded sessions finish.
+An unrecorded writer may still be running.
 After explicitly confirming that **all** native sessions and children for this
 project have stopped, run `harnex maintenance recover-session --session-ref all`.
 Its confirmation resets tracking and defers an outstanding review; project files,
@@ -224,6 +232,11 @@ harnex maintenance observe --change CHANGE_ID --revision REVISION \
 harnex maintenance resolve --change CHANGE_ID --decision keep
 harnex maintenance resolve --change CHANGE_ID --decision rollback --plan REVIEWED_PRIOR_PLAN.json
 ```
+
+Place `--project PATH` before the action in terminal commands. The in-conversation
+`/harnex/maintenance` controls supply the selected project automatically.
+The `observe --runtime` value identifies the Codex version observed for the work item.
+Omit it when unknown. An omitted version cannot contribute to a context comparison.
 
 `resolve` is an explicit review action. Rollback requires an independently reviewed plan restoring exactly the prior recorded skill bytes; no project backup is hidden in evaluation state. It refuses changed revisions, user edits, topology changes, observed live writers and pending transactions. Interrupted apply/rollback leaves an intent record that pauses new changes; recover any file transaction, wait for the review lease to expire, then explicitly resolve it. A completed rollback can close its intent without repeating writes. If explicit config has already replaced that revision, inspect it and use `keep` to close the prior record as `superseded`; rollback cannot overwrite the newer configuration. Without a prior plan, use explicit config review rather than guessing old content. The history retains at most 16 changes with 32 outcome records each; only reviewed, rolled-back or superseded entries can be retired to make space. Local state is bounded at 512 KiB, with oversized writes refused before replacing the previous record.
 

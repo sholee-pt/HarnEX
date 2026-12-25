@@ -173,12 +173,29 @@ class GraftCompatibilityTests(unittest.TestCase):
     def test_concurrent_edit_before_replacement_is_preserved(self):
         path, skill, previous = self.previous()
         chmod = os.chmod
-        def change(destination, mode):
+        def change(destination, mode, **kwargs):
+            """Edit the skill when permissions are copied onto the staged file."""
             skill.write_bytes(b'Concurrent user edit')
-            return chmod(destination, mode)
+            return chmod(destination, mode, **kwargs)
         with mock.patch.object(graft.os, 'chmod', side_effect=change), self.assertRaisesRegex(ValueError, 'concurrent edit'):
             self.enable()
         self.assertEqual(skill.read_bytes(), b'Concurrent user edit')
+        self.assertEqual(graft._load(path), previous)
+
+    def test_edit_during_the_final_skill_exchange_survives_migration(self):
+        """Keep edits made after the last ordinary content comparison."""
+        from harness_cli import project
+        path, skill, previous = self.previous()
+        state = project._state_module()
+        exchange = state._exchange_file
+        def edit(staged, target):
+            """Write only at the forward exchange, leaving restoration untouched."""
+            if target == skill and target.read_bytes() == LEGACY_SKILL:
+                skill.write_bytes(b'Concurrent project edit')
+            return exchange(staged, target)
+        with mock.patch.object(state, '_exchange_file', side_effect=edit), self.assertRaisesRegex(ValueError, 'concurrent edit'):
+            self.enable()
+        self.assertEqual(skill.read_bytes(), b'Concurrent project edit')
         self.assertEqual(graft._load(path), previous)
 
     def test_interrupted_migration_can_finish_without_replacing_current_skill(self):

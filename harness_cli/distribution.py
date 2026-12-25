@@ -230,11 +230,104 @@ def _read_json(path: Path, *, max_bytes: int = 4 * 1024 * 1024) -> dict:
 _NO_EXPECTATION = object()
 
 
+def _same_metadata(path: Path, expected: bytes, identity: os.stat_result) -> bool:
+    """Match the exact regular file, mode and bounded bytes before discarding a copy."""
+    try:
+        _path(path)
+        info = path.lstat()
+        if (not stat.S_ISREG(info.st_mode) or not info.st_ino or not os.path.samestat(info, identity)
+                or info.st_mode != identity.st_mode or info.st_mtime_ns != identity.st_mtime_ns):
+            return False
+        with path.open("rb") as stream:
+            return stream.read(len(expected) + 1) == expected and os.path.samestat(info, path.lstat())
+    except (OSError, ValueError):
+        return False
+
+
+def _publish_metadata(source: Path, target: Path) -> None:
+    """Reserve a new name without overwriting a concurrent creation."""
+    if os.name == "nt":
+        source.rename(target)
+    else:
+        os.link(source, target, follow_symlinks=False)
+        source.unlink()
+
+
+def _guarded_metadata(path: Path, expected: bytes | None, data: bytes | None, *, restore=None) -> os.stat_result | None:
+    """Keep displaced files until verified, optionally restoring earlier permissions and timestamps."""
+    path = _path(path)
+    original = path.stat() if path.exists() else None
+    if ((expected is None) != (original is None)
+            or original is not None and not _same_metadata(path, expected, original)):
+        raise DistributionError("Managed metadata changed during update; concurrent edits preserved")
+    if data is None:
+        if original is None:
+            return None
+        import uuid
+        from .project import _state_module
+        move = _state_module().move_exclusive
+        displaced = path.with_name(".harnex-remove-" + uuid.uuid4().hex)
+        move(path, displaced)
+        if not _same_metadata(displaced, expected, original):
+            try:
+                move(displaced, path)
+            except (OSError, ValueError) as exc:
+                raise DistributionError(f"Removal conflict; displaced file preserved at {displaced}") from exc
+            raise DistributionError("Managed file changed during removal; concurrent edits preserved")
+        displaced.unlink()
+        return None
+    fd, name = tempfile.mkstemp(prefix=".write-", suffix=".tmp", dir=path.parent)
+    staged = Path(name)
+    prepared = os.fstat(fd)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        if restore is not None or original is not None:
+            staged.chmod(stat.S_IMODE((restore or original).st_mode))
+        if restore is not None:
+            os.utime(staged, ns=(restore.st_atime_ns, restore.st_mtime_ns))
+        identity = staged.stat()
+        _path(path)
+        if original is None:
+            try:
+                _publish_metadata(staged, path)
+            except FileExistsError as exc:
+                raise DistributionError("Managed metadata appeared during update; concurrent edits preserved") from exc
+            staged = None
+        else:
+            from .project import _state_module
+            exchange = _state_module()._exchange_file
+            displaced = exchange(staged, path)
+            # Linux exchanges the names. The temporary name now belongs to the previous writer.
+            staged = None
+            if not _same_metadata(displaced, expected, original):
+                if not _same_metadata(path, data, identity):
+                    raise DistributionError(f"Concurrent edits detected; displaced file preserved at {displaced}")
+                try:
+                    restored = exchange(_path(displaced), path)
+                except (OSError, ValueError) as exc:
+                    raise DistributionError(f"Cannot restore concurrent edits; displaced file preserved at {displaced}") from exc
+                if not _same_metadata(restored, data, identity):
+                    raise DistributionError(f"Concurrent edits during restoration preserved at {restored}")
+                restored.unlink()
+                raise DistributionError("Managed metadata changed at publication; concurrent edits preserved")
+            displaced.unlink()
+        return identity
+    finally:
+        if staged is not None and os.path.lexists(staged) and os.path.samestat(staged.lstat(), prepared):
+            staged.unlink(missing_ok=True)
+
+
 def _write_json(path: Path, value: dict, *, expected=_NO_EXPECTATION) -> os.stat_result:
     """Publish metadata and return its staged identity for guarded rollback."""
     _path(path)
     from .installation_paths import record
     value = record(path, value, reverse=True)
+    if expected is not _NO_EXPECTATION:
+        data = (json.dumps(value, indent=2, sort_keys=True) + "\n").encode("utf-8")
+        return _guarded_metadata(path, expected, data)
     fd, temporary = tempfile.mkstemp(prefix=".write-", dir=path.parent)
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as stream:
@@ -242,24 +335,8 @@ def _write_json(path: Path, value: dict, *, expected=_NO_EXPECTATION) -> os.stat
             stream.write("\n")
             stream.flush()
             os.fsync(stream.fileno())
-        if expected is not _NO_EXPECTATION:
-            _path(path)
-            current = None
-            if path.exists():
-                with path.open('rb') as stream:
-                    current = stream.read(len(expected or b'') + 1)
-            if current != expected:
-                raise DistributionError("Managed metadata changed during update; concurrent edits preserved")
-            if current is not None:
-                Path(temporary).chmod(stat.S_IMODE(path.stat().st_mode))
         identity = os.stat(temporary)
-        if expected is None:
-            try:
-                os.link(temporary, path)
-            except FileExistsError as exc:
-                raise DistributionError("Managed metadata appeared during update; concurrent edits preserved") from exc
-        else:
-            os.replace(temporary, path)
+        os.replace(temporary, path)
         return identity
     finally:
         if os.path.lexists(temporary):
@@ -529,11 +606,11 @@ def _lock(data_root: Path):
         lock.unlink()
 
 
-def _installation_status(data_root, *, launcher_hashes_override=None) -> dict:
+def _installation_status(data_root, *, launcher_hashes_override=None, prepared_active=None) -> dict:
     """Read and verify the active source, receipt, and launchers without writes."""
     data_root = _storage_path(data_root)
     _owned_root(data_root)
-    active = _read_json(data_root / "active.json")
+    active = _read_json(data_root / "active.json") if prepared_active is None else prepared_active
     if active.get("schema") != 1 or not isinstance(active.get("releaseId"), str) or not RELEASE_RE.fullmatch(active["releaseId"]):
         raise DistributionError("invalid active release metadata")
     _version(active.get("version"))
@@ -819,7 +896,57 @@ def repair_launcher(data_root) -> dict:
         return _repair_launcher(data_root)
 
 
-def _activate(snapshot: dict[str, bytes], data_root: Path, active: dict) -> dict:
+RUNTIME_ACTIVATION = ".runtime-activation.json"
+
+
+def _finish_runtime_activation(data_root, runtime, bin_dir, python):
+    """Finish only the exact first installation staged before its pointer commit."""
+    from . import footprint
+    journal = _storage_path(data_root / RUNTIME_ACTIVATION)
+    value = _read_json(journal)
+    active, reference = value.get("active"), value.get("reference")
+    if (set(value) != {"schema", "active", "reference", "seal"} or type(value["schema"]) is not int
+            or value["schema"] != 1 or value != _migration_seal(value) or not isinstance(active, dict)
+            or not isinstance(reference, dict) or reference.get("root") != str(runtime)
+            or active.get("python") != python or active.get("binDir") != str(bin_dir)
+            or not Path(python).is_relative_to(runtime / "envs/harness")):
+        raise DistributionError("Runtime activation record does not match this installation; files preserved")
+    expected = _launchers(data_root, bin_dir, python, active.get("command", "harness"))
+    if active.get("launchers") != {str(path): hashlib.sha256(data).hexdigest() for path, data in expected.items()}:
+        raise DistributionError("Runtime activation launcher identity changed; files preserved")
+    _installation_status(data_root, prepared_active=active)
+    pointer = _storage_path(data_root / "active.json")
+    if pointer.exists() and (_read_json(pointer) != active or not (data_root / "runtime.json").is_file()):
+        raise DistributionError("Runtime activation pointer changed; files preserved")
+    inventory = footprint.inspect(reference, data_root)
+    interpreter = _storage_path(python)
+    if inventory["files"].get(interpreter.relative_to(runtime).as_posix()) != footprint._entry(interpreter):
+        raise DistributionError("Runtime interpreter changed during activation; files preserved")
+    footprint.record(runtime, data_root, prepared=reference)
+    if _read_json(journal) != value or _read_json(data_root / "runtime.json") != reference:
+        raise DistributionError("Runtime activation changed during setup; files preserved")
+    if not pointer.exists():
+        _write_json(pointer, active, expected=None)
+    if _read_json(pointer) != active or _read_json(journal) != value:
+        raise DistributionError("Runtime activation changed during publication; files preserved")
+    _guarded_metadata(journal, (json.dumps(value, indent=2, sort_keys=True) + "\n").encode(), None)
+
+
+def recover_runtime_activation(data_root, runtime, bin_dir=None):
+    """Resume a sealed first activation before installer dependency changes."""
+    data_root, runtime = _storage_path(data_root), _storage_path(runtime)
+    journal = _storage_path(data_root / RUNTIME_ACTIVATION)
+    if journal.exists():
+        with _lock(data_root):
+            if bin_dir is None:
+                active = _read_json(journal).get("active")
+                if not isinstance(active, dict) or not isinstance(active.get("binDir"), str):
+                    raise DistributionError("Invalid runtime activation record; files preserved")
+                bin_dir = active["binDir"]
+            _finish_runtime_activation(data_root, runtime, _storage_path(bin_dir), str(Path(sys.executable).resolve()))
+
+
+def _activate(snapshot: dict[str, bytes], data_root: Path, active: dict, *, prepared_runtime=None) -> dict:
     hashes = _hashes(snapshot)
     active["treeHash"] = _tree_hash(hashes)
     release_id = active.get("commit") or "content-" + active["treeHash"]
@@ -850,10 +977,16 @@ def _activate(snapshot: dict[str, bytes], data_root: Path, active: dict) -> dict
                 created = True
             _write_json(receipt, receipt_value)
         pointer = data_root / "active.json"
-        if not pointer.exists() or _read_json(pointer) != active:
+        if prepared_runtime is not None:
+            if os.path.lexists(pointer):
+                raise DistributionError("An active installation appeared during setup; files preserved")
+            journal = _migration_seal({"schema": 1, "active": active, "reference": prepared_runtime})
+            _write_json(data_root / RUNTIME_ACTIVATION, journal, expected=None)
+            _finish_runtime_activation(data_root, Path(prepared_runtime["root"]), Path(active["binDir"]), active["python"])
+        elif not pointer.exists() or _read_json(pointer) != active:
             _write_json(pointer, active)
     except BaseException:
-        if created:
+        if created and not os.path.lexists(data_root / RUNTIME_ACTIVATION):
             # Roll back only this attempt's unchanged files, and only before its
             # pointer commit. Never remove an earlier release or concurrent edit.
             try:
@@ -872,7 +1005,7 @@ def _activate(snapshot: dict[str, bytes], data_root: Path, active: dict) -> dict
     return installed_status(data_root)
 
 
-def _install_tool(source_root, data_root, bin_dir, python_executable=sys.executable, branch=None, repository=DEFAULT_REPOSITORY, auto_update="compatible") -> dict:
+def _install_tool(source_root, data_root, bin_dir, python_executable=sys.executable, branch=None, repository=DEFAULT_REPOSITORY, auto_update="compatible", *, prepared_runtime=None) -> dict:
     """Install a trusted local source tree into user-owned immutable releases."""
     source_root, data_root, bin_dir = _path(source_root), _storage_path(data_root), _storage_path(bin_dir)
     repository = _repository(repository)
@@ -952,9 +1085,15 @@ def _install_tool(source_root, data_root, bin_dir, python_executable=sys.executa
             active['pathOrigin'] = Binding(data_root, existing or active).origin
             if command != "harness":
                 active["command"] = command
-            return _activate(snapshot, data_root, active)
+            if prepared_runtime is not None:
+                from . import footprint
+                runtime = Path(prepared_runtime["root"])
+                if bool(existing) != os.path.lexists(data_root / "runtime.json"):
+                    raise DistributionError("Runtime reference changed during installation; files preserved")
+                footprint.record(runtime, data_root, prepared=prepared_runtime, attach=False)
+            return _activate(snapshot, data_root, active, prepared_runtime=prepared_runtime if not existing else None)
     except BaseException:
-        if not existing and not (data_root / "active.json").exists():
+        if not existing and not (data_root / "active.json").exists() and not os.path.lexists(data_root / RUNTIME_ACTIVATION):
             for path, expected in reversed(tuple(created_files.items())):
                 try:
                     if _path(path).is_file() and path.read_bytes() == expected:
@@ -1250,7 +1389,7 @@ def migrate_command(data_root) -> dict:
         return state
 
 
-def install_tool(source_root, data_root, bin_dir, python_executable=sys.executable, branch=None, repository=DEFAULT_REPOSITORY, auto_update="compatible") -> dict:
+def install_tool(source_root, data_root, bin_dir, python_executable=sys.executable, branch=None, repository=DEFAULT_REPOSITORY, auto_update="compatible", *, prepared_runtime=None) -> dict:
     # Recovery happens outside the general update lock. A crash in launcher
     # migration must not leave that lock obstructing its explicit recovery path.
     data_root = _storage_path(data_root)
@@ -1261,7 +1400,7 @@ def install_tool(source_root, data_root, bin_dir, python_executable=sys.executab
         repair_entrypoints(data_root)
     if os.path.lexists(data_root / ".launcher-migration.json"):
         repair_launcher(data_root)
-    result = _install_tool(source_root, data_root, bin_dir, python_executable, branch, repository, auto_update)
+    result = _install_tool(source_root, data_root, bin_dir, python_executable, branch, repository, auto_update, prepared_runtime=prepared_runtime)
     repair_launcher(data_root)
     repair_entrypoints(data_root)
     return migrate_command(data_root)

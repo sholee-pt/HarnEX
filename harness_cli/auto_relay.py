@@ -40,6 +40,13 @@ def inference_error(message, method=None):
         r'not found|not available|unavailable|no longer|does not exist|unsupported|not supported|invalid|not have access', text))
 
 
+def install_transport(*, target=None):
+    """Prepare the pinned transport, optionally in an isolated staging directory."""
+    options = [] if target is None else ['--no-compile', '--no-deps', '--only-binary=:all:', '--target', str(target)]
+    subprocess.run([sys.executable, '-m', 'pip', 'install', '--disable-pip-version-check',
+                    *options, 'websockets==15.0.1'], check=True, timeout=120, stdout=subprocess.DEVNULL)
+
+
 def dependency(*, install=False):
     try:
         from websockets.asyncio.server import serve
@@ -47,8 +54,7 @@ def dependency(*, install=False):
     except ImportError:
         if not install:
             raise ValueError('Auto transport is unavailable; run harnex config to prepare it')
-        subprocess.run([sys.executable, '-m', 'pip', 'install', '--disable-pip-version-check',
-                        'websockets==15.0.1'], check=True, timeout=120, stdout=subprocess.DEVNULL)
+        install_transport()
         for name in list(sys.modules):
             if name == 'websockets' or name.startswith('websockets.'):
                 del sys.modules[name]
@@ -59,6 +65,12 @@ def dependency(*, install=False):
 
 def selected_model(params):
     return ((params.get('collaborationMode') or {}).get('settings') or {}).get('model') or params.get('model')
+
+
+def selected_effort(params):
+    """Read explicit reasoning choices from native settings and collaboration modes."""
+    settings = (params.get('collaborationMode') or {}).get('settings') or {}
+    return settings.get('reasoning_effort') or params.get('effort') or params.get('reasoningEffort') or params.get('reasoning_effort')
 
 
 def set_model(params, model, effort=None):
@@ -140,7 +152,7 @@ class Policy:
     def seed(self, thread, settings, *, active_task=True):
         model = selected_model(settings)
         if model:
-            effort = settings.get('reasoningEffort') or settings.get('effort') or settings.get('reasoning_effort')
+            effort = selected_effort(settings)
             self.contexts[thread] = Context(model=self.real(model, thread), effort=effort, active_task=active_task)
 
     def reconcile(self, method, result, auto):
@@ -150,8 +162,7 @@ class Policy:
         model = explicit or context.model or self.default_model
         if model is None:
             model = next((item['model'] for item in self.catalog if item.get('isDefault')), None)
-        settings = (result.get('collaborationMode') or {}).get('settings') or {}
-        effort = settings.get('reasoning_effort', result.get('effort'))
+        effort = selected_effort(result)
         if method in {'thread/start', 'thread/resume', 'thread/fork'}:
             effort = (result.get('config') or {}).get('model_reasoning_effort', effort)
         inherited = effort is None
@@ -190,8 +201,9 @@ class Policy:
         return self.auto.get(thread, self.mode == 'auto')
 
     def settings(self, params):
+        """Remember only accepted model or reasoning selections for this thread."""
         model = selected_model(params)
-        if model:
+        if model or selected_effort(params):
             thread = params['threadId']
             self.auto[thread] = model == ALIAS or model in self.aliases
             self.remember(thread, self.auto[thread])
@@ -202,7 +214,8 @@ class Policy:
         thread = result.get('threadId')
         inference = method in {'thread/start', 'thread/resume', 'thread/fork', 'thread/settings/update', 'turn/start'}
         auto = selected == ALIAS or selected in self.aliases or self.enabled(thread)
-        if method in {'thread/settings/update', 'thread/fork'} and selected:
+        selection = method == 'thread/settings/update' and (selected or selected_effort(result))
+        if selection or method == 'thread/fork' and selected:
             auto = selected == ALIAS or selected in self.aliases
         if method in {'config/batchWrite', 'config/value/write'}:
             edits = result.get('edits', []) if method == 'config/batchWrite' else [result]
@@ -220,7 +233,7 @@ class Policy:
             self.reconcile(method, result, auto)
         if selected_model(result) == ALIAS:
             raise SelectionRequired('Auto has no supported model selection. Select one with /model or use native mode. No task was submitted.')
-        if method == 'thread/settings/update' and selected:
+        if selection:
             self.pending_modes[thread] = selected == ALIAS or selected in self.aliases
         self.observe('request', method, result)
         if method == 'turn/start' and (selected == ALIAS or selected in self.aliases or self.enabled(thread)):
@@ -281,8 +294,13 @@ class Policy:
             self.settings(params)
             settings = result.get('threadSettings', result) if isinstance(result, dict) else {}
             thread = params.get('threadId')
-            self.seed(thread, settings if selected_model(settings) else params,
-                      active_task=self.contexts.get(thread, Context()).active_task)
+            context = self.contexts.get(thread, Context())
+            if not selected_model(params) and selected_effort(params):
+                model = selected_model(settings) or context.model or self.default_model
+                effort = selected_effort(settings) or selected_effort(params)
+                self.contexts[thread] = replace(context, model=self.real(model, thread), effort=effort)
+            else:
+                self.seed(thread, settings if selected_model(settings) else params, active_task=context.active_task)
         if method == 'thread/settings/update':
             self.pending_modes.pop(params.get('threadId'), None)
         if method in {'thread/start', 'thread/resume', 'thread/fork'} and isinstance(result, dict):

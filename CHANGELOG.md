@@ -2,6 +2,7 @@
 
 | Version | Plan | Manifest | Transaction | Main change or patch |
 | :---: | :---: | :---: | :---: | --- |
+| [`v0.40.0‑beta`](#harnex-v0400-beta) | Schema&nbsp;3 | Schema&nbsp;7 | Schema&nbsp;2 | Preserve concurrent edits, recover installation state and confirm external search scope |
 | [`v0.39.0‑beta`](#harnex-v0390-beta) | Schema&nbsp;3 | Schema&nbsp;7 | Schema&nbsp;2 | Protect recovery, project boundaries and independent platform updates |
 | [`v0.38.0‑beta`](#harnex-v0380-beta) | Schema&nbsp;3 | Schema&nbsp;7 | Schema&nbsp;2 | Use official Codex releases on Windows and isolate hook checks |
 | [`v0.37.0‑beta`](#harnex-v0370-beta) | Schema&nbsp;3 | Schema&nbsp;7 | Schema&nbsp;2 | Diagnose missing manifests, recover leftover instruction blocks and respect nested project boundaries |
@@ -111,6 +112,14 @@
 | [`v0.2.1‑beta`](#harness-for-codex-v021-beta) | Schema&nbsp;1 | Schema&nbsp;2 | None | True no-op updates, complete action-map checks, CI and fixture dry-run corrections |
 | [`v0.2.0‑beta`](#harness-for-codex-v020-beta) | Schema&nbsp;1 | Schema&nbsp;2 | None | JSON proposal, no-write dry-run, guarded deterministic apply, instruction precedence |
 | [`v0.1.0‑beta`](#harness-for-codex-v010-beta) | Direct&nbsp;generation | Schema&nbsp;1 | None | Project-adaptive agents and skills, native Codex paths, initial ownership manifest |
+
+## HarnEX v0.40.0-beta
+
+- Protect user instructions, backups and hook settings when another writer changes the same file. Recheck project evidence and active instructions before finalizing a harness.
+- Keep the managed runtime linked to its installation across interruptions. Track dependencies added during Windows upgrades separately from user files.
+- Keep external file and directory selections distinct. Review older bindings in `harnex graft status` and repeat `harnex graft add` for the sources you still want. Recheck the retrieval skill before sending Jev requests.
+- Preserve observed CLI versions, handle incomplete agent tracking, and honor manual reasoning changes. Correct maintenance command parsing and guard native hook trust against oversized settings.
+- Prevent delayed checkpoint events from reopening closed tasks. Check task contracts and require exact CLI evaluation options.
 
 ## HarnEX v0.39.0-beta
 

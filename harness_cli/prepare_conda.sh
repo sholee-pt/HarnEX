@@ -43,15 +43,17 @@ if [[ ! -f "$data_directory/active.json" || -f "$data_directory/runtime.json" ||
   if [[ -e "$runtime_root" || -L "$runtime_root" ]]; then
     [[ ! -L "$runtime_root" && -d "$runtime_root" && ! -L "$runtime_root/.harness-runtime-owner" && -f "$runtime_root/.harness-runtime-owner" ]] || runtime_error "Unowned or redirected runtime directory preserved: $runtime_root"
     expected=$(printf 'harness-codex runtime v1\n%s\n' "$data_directory")
-    if [[ -f "$data_directory/active.json" && -f "$data_directory/runtime.json" && -f "$runtime_root/.harness-runtime-files.json" && -f "$runtime_root/envs/harness/conda-meta/history" ]]; then
+    pending="$data_directory/.runtime-activation.json"
+    [[ ! -L "$pending" ]] || runtime_error "Redirected runtime activation record preserved: $pending"
+    if [[ ( -f "$pending" || ( -f "$data_directory/active.json" && -f "$data_directory/runtime.json" ) ) && -f "$runtime_root/.harness-runtime-files.json" && -f "$runtime_root/envs/harness/conda-meta/history" ]]; then
       # Check the existing reference before any dependency installation, including on a moved mount.
       resolved_python=$(realpath -e -- "$runtime_root/envs/harness/bin/python") || runtime_error "Existing runtime interpreter is missing; preserved: $runtime_root"
       [[ "$resolved_python" == "$runtime_root/envs/harness/"* ]] || runtime_error "Selected Python resolves outside its environment; installation stopped."
-      timeout 30 "$runtime_root/envs/harness/bin/python" -B -c 'import sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); from harness_cli import footprint; footprint.record(Path(sys.argv[3]), Path(sys.argv[2]), attach=False)' "$source_dir" "$data_directory" "$runtime_root" >> "$install_log" 2>&1 || runtime_error "Existing runtime could not be verified; preserved: $runtime_root"
+      timeout 60 "$runtime_root/envs/harness/bin/python" -B -c 'import sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); from harness_cli import distribution, footprint; distribution.recover_runtime_activation(Path(sys.argv[2]), Path(sys.argv[3])); footprint.record(Path(sys.argv[3]), Path(sys.argv[2]), attach=False)' "$source_dir" "$data_directory" "$runtime_root" >> "$install_log" 2>&1 || runtime_error "Existing runtime could not be verified; preserved: $runtime_root"
     else
       [[ $(cat -- "$runtime_root/.harness-runtime-owner") == "$expected" ]] || runtime_error "Runtime ownership does not match this installation; preserved: $runtime_root"
       # Conda history can exist before a failed first install has sealed its inventory.
-      for recorded in "$data_directory/active.json" "$data_directory/runtime.json" "$data_directory/.install.lock"; do
+      for recorded in "$data_directory/active.json" "$data_directory/runtime.json" "$data_directory/.install.lock" "$pending"; do
         [[ ! -e "$recorded" && ! -L "$recorded" ]] || runtime_error "Incomplete runtime belongs to an existing installation; preserved: $runtime_root. Inspect $recorded before repairing."
       done
       recovery=$(mktemp -d "$runtime_root.recovery.XXXXXXXX")

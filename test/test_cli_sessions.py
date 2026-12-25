@@ -128,7 +128,8 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(f.run_cli('remove', '--dry-run', tty=False)[0], 0)
         self.assertEqual(fixture.snapshot(f.root), before)
         self.assertTrue(project_guide.owned(f.root))
-        real_replace = lifecycle.os.replace
+        state = lifecycle._helpers(fixture.REPO_ROOT)[2]
+        real_replace = state.move_exclusive
         failed = False
         def interrupt_after_guide(source, destination):
             nonlocal failed
@@ -136,7 +137,7 @@ class SessionTests(unittest.TestCase):
                 failed = True
                 raise OSError('Injected failure after guide moved to backup')
             return real_replace(source, destination)
-        with mock.patch.object(lifecycle.os, 'replace', side_effect=interrupt_after_guide):
+        with mock.patch.object(state, 'move_exclusive', side_effect=interrupt_after_guide):
             self.assertEqual(f.run_cli('remove', '--yes', tty=False)[0], 1)
         self.assertTrue(failed)
         self.assertEqual(fixture.snapshot(f.root), before)

@@ -111,6 +111,17 @@ harnex graft remove model-library --project /work/project
 ```
 
 An external binding is a local read selection, not permission to modify that code.
+From v0.40.0-beta, `graft add` records whether the selection was a file or a
+directory. If its type changes, the external query stops before reading the
+replacement. Review the new selection and repeat the same `graft add` command
+to accept it, or use `graft remove NAME` to forget it.
+
+Earlier bindings without a recorded type are listed by `harnex graft status`
+and skipped until individually confirmed. Other confirmed bindings can still
+be queried. Their paths are retained when disabling and re-enabling retrieval.
+For example, to confirm a previously selected file, review the file and run
+`harnex graft add /shared/library/model.py --name model-library` in the project.
+
 Only source-code extensions are included: at most 16 bindings, 200 files, 1 MiB per
 file and 16 MiB in total. Select a narrower directory when a limit is reached.
 Project ancestors, hidden metadata/environment directories and nested links are

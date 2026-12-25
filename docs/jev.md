@@ -97,6 +97,9 @@ observations or reinstalling/updating the tool does not remove the credential.
   additional call is the fixed probe after explicit new-key entry. Configuration,
   ordinary turns, the native Auto model selector, status, repeated init with a key
   and disabled retrieval do not call it.
+- Graft checks the owned retrieval skill again after the project search and
+  before a new Jev request. A missing or edited skill stops that follow-up
+  and leaves the local results available. A request already sent cannot be recalled.
 - A query needs 6-20 distinct candidates, a 20-8,000-character question and a
   request body no larger than 48,000 bytes. These are conservative eligibility
   rules, not proof that a judgment is necessary or beneficial.

@@ -108,8 +108,10 @@ validated phase snapshot.
 On Windows the installed `harnex helper harness_eval` can select the verified
 native Codex executable for live capture. Set `--codex-binary` to the full
 path of a native `codex.exe` to pin a specific executable. The preflight and
-capture use the same path. Batch launchers are rejected to avoid shell
-expansion of evaluation arguments.
+capture use the same path. A bare executable name is resolved only in
+absolute `PATH` entries. Missing executables, relative paths and batch
+launchers stop the evaluation before a child process starts. Preflight
+checks the full names of the required `codex exec` options.
 
 If Windows Conda raises `UnicodeEncodeError` while forwarding a child-process error, inspect transaction status before retrying and rerun the diagnostic with `conda run --no-capture-output -n harness python ...`. This keeps the required environment while exposing the original HarnEX result.
 

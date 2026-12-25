@@ -242,6 +242,8 @@ def main(argv: list[str] | None = None, *, source_root: Path | None = None) -> i
             return run(args.data_dir, dry_run=args.dry_run)
         if args.command == "install":
             from .setup import choose, path_registration, reset_check_cache
+            if args.owned_runtime:
+                distribution.recover_runtime_activation(args.data_dir, args.owned_runtime, args.bin_dir)
             choice, previous = choose(args.data_dir, args.bin_dir, args.existing)
             from .installation_paths import binding
             previous_bin = binding(args.data_dir).path(str(args.bin_dir), reverse=True) if previous else None
@@ -257,6 +259,7 @@ def main(argv: list[str] | None = None, *, source_root: Path | None = None) -> i
                         print('Legacy codex/ branch pin retired; updates now follow the newest compatible HarnEX release.')
             if not args.no_modify_path:
                 path_registration(args.bin_dir, reset=choice == 'reset', dry_run=True, previous=previous_bin)
+            prepared = None
             if args.owned_runtime:
                 from .footprint import record
                 # Validate and seal native runtime ownership before creating or
@@ -264,13 +267,10 @@ def main(argv: list[str] | None = None, *, source_root: Path | None = None) -> i
                 prepared = record(args.owned_runtime, args.data_dir, attach=False, fresh=args.fresh_runtime)
             result = distribution.install_tool(source_root, args.data_dir, args.bin_dir,
                                                python_executable=sys.executable, branch=args.branch,
-                                               repository=args.repository, auto_update=args.auto_update)
+                                               repository=args.repository, auto_update=args.auto_update, prepared_runtime=prepared)
             ui.report(result, title='Tool installation')
-            if args.owned_runtime:
-                from .footprint import record
-                runtime = record(args.owned_runtime, args.data_dir, prepared=prepared)
-                if args.json:
-                    ui.report(runtime, title='Runtime ownership')
+            if prepared and args.json:
+                ui.report(prepared, title='Runtime ownership')
             if choice == 'reset':
                 reset_check_cache(args.data_dir)
             if not args.no_modify_path:

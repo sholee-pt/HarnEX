@@ -106,6 +106,7 @@ profiles, and a standalone Codex launch without the adapter use terminal
 | `/harnex/init --goal-file "PROJECT.md"` | Reference a Markdown brief relative to the selected project. Its full text is not copied into a bootstrap prompt. |
 | `/harnex/config` | Refresh the owned generator and ask the current model to review existing artifacts. Native permissions and approvals remain effective. |
 | `/harnex/maintenance` | Inspect local maintenance observations. |
+| `/harnex/maintenance begin --evidence "README.md"` | Request a local review lease for matching evidence in the current project. See [maintenance commands](maintenance.md) for eligibility, reporting and recovery. |
 | `/harnex/maintenance review` | Explicit model request to review eligible concerns under the existing modes, leases and limits. Uses conversation tokens. |
 | `/harnex/routing` | Inspect local adaptive Auto evidence; does not select Auto in `/model`. |
 | `/harnex/routing --adaptive on` | Enable evidence-based advice; manual model choices remain manual. |

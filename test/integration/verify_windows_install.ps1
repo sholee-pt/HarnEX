@@ -126,6 +126,10 @@ try {
             $previousProject = Get-BaselineState
             $previousPath = (Get-Content -LiteralPath (Join-Path $data 'codex-integration.json') -Raw -Encoding UTF8 | ConvertFrom-Json).directory
             $previousReceipt = (Get-FileHash -LiteralPath (Join-Path $data 'runtime.json')).Hash
+            $packageRoot = Join-Path $options.CondaHome 'envs\harness\Lib\site-packages'
+            $transportPackage = Join-Path $packageRoot 'websockets'
+            $transportMetadata = Join-Path $packageRoot 'websockets-15.0.1.dist-info'
+            $transportMissing = -not (Test-Path -LiteralPath $transportPackage)
             $options.AutoUpdate = 'check'
         }
     }
@@ -161,6 +165,10 @@ try {
         Test-RegisteredCommand 'codex' $codexCommand ('codex-cli ' + $official.codex)
         if ($UpgradeFromPublic) {
             $integration = Get-Content -LiteralPath (Join-Path $data 'codex-integration.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+            if ($transportMissing -and (-not (Test-Path -LiteralPath (Join-Path $data 'runtime-transport.json')) -or
+                -not (Test-Path -LiteralPath $transportPackage) -or -not (Test-Path -LiteralPath $transportMetadata))) {
+                throw 'Migration failed to record the newly installed transport.'
+            }
             if ($active.auto_update -cne 'off' -or $integration.schema -ne 2 -or $integration.mode -cne 'auto' -or
                 ($registered -split ';') -contains $previousPath -or (Get-BaselineState) -cne $previousProject -or
                 (Get-FileHash -LiteralPath (Join-Path $data 'runtime.json')).Hash -cne $previousReceipt) { throw 'Migration changed the previous settings or project.' }
@@ -245,8 +253,10 @@ raise SystemExit(result.returncode)
     if ($Cold) {
         $cleanupDeadline = [DateTime]::UtcNow.AddMinutes(5)
         $cleanupTarget = if ($UpgradeFromPublic) { $python } else { $options.CondaHome }
-        while ((Test-Path -LiteralPath $cleanupTarget) -and [DateTime]::UtcNow -lt $cleanupDeadline) { Start-Sleep -Seconds 2 }
-        if (Test-Path -LiteralPath $cleanupTarget) {
+        $targets = @($cleanupTarget)
+        if ($UpgradeFromPublic -and $transportMissing) { $targets += @($transportPackage, $transportMetadata) }
+        while (@($targets | Where-Object { Test-Path -LiteralPath $_ }).Count -and [DateTime]::UtcNow -lt $cleanupDeadline) { Start-Sleep -Seconds 2 }
+        if (@($targets | Where-Object { Test-Path -LiteralPath $_ }).Count) {
             Get-ChildItem -LiteralPath $options.CondaHome -Recurse -File | Select-Object -First 20 FullName | Out-Host
             Get-ChildItem -Path ([IO.Path]::GetTempPath() + 'harness-codex-cleanup-*\error.txt') -ErrorAction SilentlyContinue | Get-Content | Out-Host
             throw 'Owned Windows runtime cleanup did not complete.'

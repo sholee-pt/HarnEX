@@ -245,7 +245,7 @@ def _matches_write_target(path: Path, expected: tuple[str, int]) -> bool:
 def _exchange_file(staged: Path, target: Path) -> Path:
     """Atomically replace the target, retaining the displaced file for verification."""
     if os.name == "nt":
-        backup = staged.with_suffix(".previous")
+        backup = staged.with_name(staged.name + ".previous")
         if os.path.lexists(backup):
             raise StateError(f"Replacement backup already exists: {backup}")
         kernel = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -271,6 +271,23 @@ def _exchange_file(staged: Path, target: Path) -> Path:
                 raise OSError(error, os.strerror(error), str(target))
             return staged
     raise StateError("Use Linux with renameat2(RENAME_EXCHANGE) support or Windows with ReplaceFileW for safe project updates.")
+
+
+def move_exclusive(source: Path, target: Path) -> None:
+    """Move a file or directory without replacing a concurrent destination."""
+    if os.name == "nt":
+        io_path(source).rename(io_path(target))
+        return
+    if sys.platform.startswith("linux"):
+        rename = getattr(ctypes.CDLL(None, use_errno=True), "renameat2", None)
+        if rename is not None:
+            rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+            rename.restype = ctypes.c_int
+            if rename(-100, os.fsencode(source), -100, os.fsencode(target), 1):  # RENAME_NOREPLACE
+                error = ctypes.get_errno()
+                raise OSError(error, os.strerror(error), str(target))
+            return
+    raise StateError("Safe moves require Linux with renameat2(RENAME_NOREPLACE) support or Windows.")
 
 
 def _publish_link(staged: Path, target: Path) -> None:

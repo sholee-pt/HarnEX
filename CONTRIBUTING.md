@@ -4,7 +4,7 @@ Changes should keep HarnEX small, runtime-native, and safe to rerun. See the lic
 
 ## Branches
 
-- HarnEX development branches use `vX.Y.Z-beta`, with tags such as `v0.39.0-beta`. These are HarnEX versions, not Codex product versions.
+- HarnEX development branches use `vX.Y.Z-beta`, with tags such as `v0.40.0-beta`. These are HarnEX versions, not Codex product versions.
 - This repository contains the Codex edition only.
 - X marks major or large-scale changes; Y covers minor features, improvements, refactoring and optimization; Z covers bug fixes. Explanatory documentation-only changes do not increment the version.
 - Start a new version branch from the latest verified release branch. See [versioning](docs/versioning.md) for the current policy and historical label migrations.

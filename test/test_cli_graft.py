@@ -46,12 +46,14 @@ class GraftTests(unittest.TestCase):
     def test_disable_failure_retains_cleanup_ownership_and_allows_retry(self):
         self.enable()
         skill = self.root / graft.SKILL_PATH
-        unlink = Path.unlink
+        state_module = project._state_module()
+        move = state_module.move_exclusive
         def fail(path, *args, **kwargs):
+            """Refuse moving the owned file aside for verified deletion."""
             if path == skill:
                 raise PermissionError('temporary-denial')
-            return unlink(path, *args, **kwargs)
-        with mock.patch.object(Path, 'unlink', fail), self.assertRaisesRegex(PermissionError, 'temporary-denial'):
+            return move(path, *args, **kwargs)
+        with mock.patch.object(state_module, 'move_exclusive', fail), self.assertRaisesRegex(PermissionError, 'temporary-denial'):
             self.run_command('disable')
         state = graft._load(graft.storage(self.root) / 'settings.json')
         self.assertFalse(state['enabled'])
@@ -60,6 +62,22 @@ class GraftTests(unittest.TestCase):
         self.run_command('disable')
         self.assertFalse(skill.exists())
         self.assertTrue(self.enable()['enabled'])
+
+    def test_disable_preserves_edit_at_final_removal(self):
+        """An edit at the final path operation must survive the opt-out."""
+        self.enable()
+        skill = self.root / graft.SKILL_PATH
+        state_module = project._state_module()
+        move = state_module.move_exclusive
+        def edit(path, target):
+            """Simulate the editor saving an updated project instruction."""
+            if path == skill:
+                path.write_bytes(b'Concurrent skill')
+            return move(path, target)
+        with mock.patch.object(state_module, 'move_exclusive', edit), self.assertRaisesRegex(ValueError, 'concurrent edit'):
+            self.run_command('disable')
+        self.assertFalse(self.run_command('status')['enabled'])
+        self.assertEqual(skill.read_bytes(), b'Concurrent skill')
 
     def test_bridge_bounds_complete_output_and_preserves_unicode(self):
         import shutil
@@ -166,6 +184,22 @@ class GraftTests(unittest.TestCase):
     def enable(self):
         with mock.patch.object(graft.shutil, 'which', return_value='/node'), mock.patch.object(graft, '_invoke', return_value={'adapter': graft.OWNER}):
             return self.run_command('enable', '--package', str(self.root / 'dependency'))
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows extended paths')
+    def test_deep_windows_storage_keeps_retrieval_and_jev_accessible(self):
+        """Exercise lock, settings and budget paths beyond the legacy Windows limit."""
+        base = self.root.parent / ('graft-home-' + 'x' * 116)
+        extended = project._state_module().io_path(base)
+        extended.mkdir()
+        self.addCleanup(graft.shutil.rmtree, extended)
+        with mock.patch.dict(os.environ, {'HARNESS_GRAFT_HOME': str(base)}):
+            self.enable()
+            self.assertTrue(self.run_command('status')['ready'])
+            parser = main.build_parser(REPO)
+            jev.execute(parser.parse_args(['jev', 'enable', '--project', str(self.root)]), REPO)
+            self.assertGreater(len(str(jev._path(self.root))), 260)
+            self.assertTrue(jev.enabled(self.root))
+            self.assertFalse(self.run_command('disable')['enabled'])
 
     def test_status_and_disabled_query_never_spawn_or_write(self):
         with mock.patch.object(graft.subprocess, 'Popen', side_effect=AssertionError('Must stay offline')):

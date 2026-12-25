@@ -109,7 +109,7 @@ class ReviewBoundaryTests(unittest.TestCase):
         with mock.patch.object(capture, 'codex_preflight', side_effect=RuntimeError('native preflight reached')):
             for effort in ('none', 'max', 'ultra', 'adaptive'):
                 with self.subTest(effort=effort), self.assertRaisesRegex(RuntimeError, 'native preflight reached'):
-                    capture.run_codex_jsonl(repository=ROOT, prompt='fixture', sandbox='read-only', timeout_seconds=1, reasoning_effort=effort)
+                    capture.run_codex_jsonl(repository=ROOT, prompt='fixture', sandbox='read-only', timeout_seconds=1, reasoning_effort=effort, codex_binary=sys.executable)
             for effort in ('', 'x' * 257, 'high\n', 'two words', None):
                 with self.subTest(effort=effort), self.assertRaises(capture.CaptureError):
                     capture.run_codex_jsonl(repository=ROOT, prompt='fixture', sandbox='read-only', timeout_seconds=1, reasoning_effort=effort)

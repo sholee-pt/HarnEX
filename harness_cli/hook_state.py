@@ -11,12 +11,33 @@ import tomllib
 from .paths import checked_path
 
 MAX_HOOK_BYTES = 256 * 1024
+MAX_CONFIG_RECOVERY_BYTES = 1024 * 1024
 
 
-def check_size(content):
+def check_size(content, *, limit=MAX_HOOK_BYTES):
     """Reject changes that would prevent subsequent inspection or rollback."""
-    if content is not None and len(content) > MAX_HOOK_BYTES:
+    if content is not None and len(content) > limit:
         raise ValueError('Updated hook configuration is too large; preserve it for manual review')
+
+
+def snapshot_limit(path):
+    """Allow bounded cleanup of config.toml after unexpected native formatting growth."""
+    return MAX_CONFIG_RECOVERY_BYTES if path.name == 'config.toml' else MAX_HOOK_BYTES
+
+
+def check_trust_capacity(pending, content, edits):
+    """Reserve space for native trust tables and their escaped receipt before requesting a write."""
+    config_size = len(content or b'')
+    receipt_size = len(encoded(pending))
+    for key, fields in edits.items():
+        section = ('\n[hooks.state.' + json.dumps(key) + ']\ntrusted_hash = '
+                   + json.dumps(fields['trusted_hash']) + '\nenabled = true\n')
+        # Preserve all existing TOML, including comments, and allow CRLF and indentation.
+        config_size += len(section) + 64
+        previous = pending['trust'][key]['before'] or ''
+        receipt_size += len(json.dumps(previous + section)) + 64
+    if max(config_size, receipt_size) > MAX_HOOK_BYTES:
+        raise ValueError('Insufficient space for automatic hook trust within 256 KiB. Review /hooks manually.')
 
 
 def receipt(content):
@@ -148,18 +169,16 @@ def restore_trust(content, records):
 
 
 def replace_file(path, before, after):
+    """Replace, restore or remove one verified hook file without discarding concurrent edits."""
     from .maintenance import _hook_snapshot
-    from .shell import _replace_profile
-    check_size(after)
+    from .distribution import _guarded_metadata
     path = checked_path(path)
+    check_size(after, limit=snapshot_limit(path))
     if _hook_snapshot(path) != before:
         raise ValueError('Hook settings changed concurrently; user edits preserved')
     if before == after:
         return
-    if after is None:
-        path.unlink()
-    else:
-        _replace_profile(path, before or b'', after)
+    return _guarded_metadata(path, before, after)
 
 
 def apply_changes(changes, written):
@@ -168,9 +187,9 @@ def apply_changes(changes, written):
         raise ValueError('Hook settings changed after the uninstall preview')
     for path, before, after in changes:
         if before != after:
-            metadata = file_metadata(path)
-            replace_file(path, before, after)
-            written.append((path, before, after, metadata, file_metadata(path)))
+            metadata = checked_path(path).stat() if before is not None else None
+            published = replace_file(path, before, after)
+            written.append((path, before, after, metadata, published))
 
 
 def file_metadata(path):
@@ -182,15 +201,16 @@ def file_metadata(path):
 
 
 def rollback_changes(written, backup):
+    """Restore the original metadata on the staged file before publishing a rollback."""
+    from .distribution import _guarded_metadata
     failures = []
     for index, (path, before, after, metadata, observed) in enumerate(reversed(written)):
         try:
-            if file_metadata(path) != observed:
+            if observed is not None and not os.path.samestat(observed, checked_path(path).stat()):
                 raise ValueError('Hook file metadata changed during rollback')
-            replace_file(path, after, before)
-            if metadata is not None:
-                path.chmod(metadata[0])
-                os.utime(path, ns=(path.stat().st_atime_ns, metadata[1]))
+            if observed is not None and file_metadata(path) != (stat.S_IMODE(observed.st_mode), observed.st_mtime_ns):
+                raise ValueError('Hook file metadata changed during rollback')
+            _guarded_metadata(path, after, before, restore=metadata)
         except (OSError, ValueError):
             # Keep recovery evidence outside user configuration if a concurrent
             # edit prevents restoration; never overwrite that edit.

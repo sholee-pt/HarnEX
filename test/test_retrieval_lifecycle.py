@@ -105,6 +105,61 @@ class RetrievalLifecycleTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'directory changed'):
                 self.execute('query', QUESTION)
 
+    def test_skill_edit_during_primary_search_stops_all_follow_up_work(self):
+        """Keep local results without reading external files or calling Jev."""
+        parser = main.build_parser(REPO)
+        jev.execute(parser.parse_args(['jev', 'enable', '--project', str(self.root)]), REPO)
+        self.execute('add', str(self.external), '--name', 'shared')
+        def finish(*args, **kwargs):
+            """Simulate the user changing the skill while the local index is busy."""
+            (self.root / graft.SKILL_PATH).write_bytes(b'User changes')
+            return {'text': 'Primary results', 'hits': 6, 'candidates': CANDIDATES}
+        with mock.patch.object(graft, '_invoke', side_effect=finish), \
+             mock.patch.object(jev, 'resolve', return_value='fixture-key'), \
+             mock.patch.object(jev, '_request', side_effect=AssertionError('No API')), \
+             mock.patch.object(graft_sources, 'query', side_effect=AssertionError('No external index')):
+            result = self.execute('query', QUESTION)
+        self.assertTrue(result['text'].startswith('Primary results'))
+        self.assertIn('changed', result['externalWarning'])
+        self.assertEqual(result['jev']['state'], 'preferences-changed')
+        self.assertEqual(jev._read(jev._path(self.root))['callsToday'], 0)
+
+    def test_skill_removal_after_budget_reservation_cancels_jev_without_charge(self):
+        """Recheck the skill at the last local step before the transport."""
+        parser = main.build_parser(REPO)
+        jev.execute(parser.parse_args(['jev', 'enable', '--project', str(self.root)]), REPO)
+        save = jev._save
+        def remove(path, value):
+            """Remove the skill during the first reservation write."""
+            save(path, value)
+            if value['callsToday']:
+                (self.root / graft.SKILL_PATH).unlink()
+        with mock.patch.object(jev, '_save', side_effect=remove), \
+             mock.patch.object(jev, 'resolve', return_value='fixture-key'), \
+             mock.patch.object(jev, '_request', side_effect=AssertionError('No API')):
+            self.assertEqual(jev.advise(self.root, QUESTION, CANDIDATES)['state'], 'preferences-changed')
+        state = jev._read(jev._path(self.root))
+        self.assertEqual(state['callsToday'], 0)
+        self.assertEqual(state['metrics']['calls'], 0)
+
+    def test_invalidated_retrieval_settings_do_not_consume_jev_budget(self):
+        """Cancel a reserved request if the settings disappear or become invalid."""
+        parser = main.build_parser(REPO)
+        jev.execute(parser.parse_args(['jev', 'enable', '--project', str(self.root)]), REPO)
+        save = jev._save
+        settings = graft.storage(self.root) / 'settings.json'
+        def invalidate(path, value):
+            """Simulate a concurrent editor leaving the settings incomplete."""
+            save(path, value)
+            if value['callsToday']:
+                settings.write_bytes(b'{')
+        with mock.patch.object(jev, '_save', side_effect=invalidate), \
+             mock.patch.object(jev, 'resolve', return_value='fixture-key'), \
+             mock.patch.object(jev, '_request', side_effect=AssertionError('No API')):
+            self.assertEqual(jev.advise(self.root, QUESTION, CANDIDATES)['state'], 'preferences-changed')
+        self.assertEqual(jev._read(jev._path(self.root))['callsToday'], 0)
+        self.assertEqual(settings.read_bytes(), b'{')
+
     def test_disable_during_primary_query_prevents_a_new_jev_request(self):
         parser = main.build_parser(REPO)
         jev.execute(parser.parse_args(['jev', 'enable', '--project', str(self.root)]), REPO)

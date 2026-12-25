@@ -1,6 +1,6 @@
 # Installation and troubleshooting
 
-HarnEX adds project-aware harness setup and management to Codex CLI. The v0.39.0-beta source installer prepares the official Codex integration on Linux and Windows x86_64. Published older releases retain their original setup paths.
+HarnEX adds project-aware harness setup and management to Codex CLI. The v0.40.0-beta source installer prepares the official Codex integration on Linux and Windows x86_64. Published older releases retain their original setup paths.
 
 ## HarnEX name and command migration
 
@@ -92,14 +92,14 @@ The [README Windows section](../README.md#for-windows) tracks the latest availab
 ## Source installation
 
 ```bash
-git clone --branch v0.39.0-beta --single-branch https://github.com/sholee-pt/HarnEX.git
+git clone --branch v0.40.0-beta --single-branch https://github.com/sholee-pt/HarnEX.git
 bash HarnEX/installer/install.sh
 source ~/.bashrc
 ```
 
 On Windows, the source installer can be exercised from PowerShell for development: `& ./HarnEX/installer/install.ps1` under your normal script execution policy. This installs the current checkout independently of the published Windows ZIP. The source scripts install an existing checkout; `install_harnex.sh` and `.ps1` first download a release and then invoke the corresponding source installer. Installation does not alter project Git state.
 
-Selecting a branch in `git clone` selects the initial source only; it does not pin HarnEX's update channel. New installations without an explicit HarnEX branch pin follow published releases, while `reuse` preserves an existing pin. For deliberate development tracking, the Linux source installer accepts `--branch v0.39.0-beta`; the installed CLI also accepts `harnex update --branch v0.39.0-beta`. That CLI command can update source immediately and saves the pin. Official Codex versions are resolved separately.
+Selecting a branch in `git clone` selects the initial source only; it does not pin HarnEX's update channel. New installations without an explicit HarnEX branch pin follow published releases, while `reuse` preserves an existing pin. For deliberate development tracking, the Linux source installer accepts `--branch v0.40.0-beta`; the installed CLI also accepts `harnex update --branch v0.40.0-beta`. That CLI command can update source immediately and saves the pin. Official Codex versions are resolved separately.
 
 The v0.33.0-beta updater introduces a source-layout contract while retaining the
 complete earlier file layout as an upgrade bridge. Later refactors can declare
@@ -110,6 +110,12 @@ updater predating this bridge cannot interpret a future reduced layout: install
 the bridge first, or use the later version's verified release installer. Do not
 remove compatibility files in the bridge itself or claim that every older
 updater can directly install a future refactored package.
+
+## Runtime ownership and interrupted activation
+
+For a new dedicated runtime, the installer seals the original inventory and stages the first release, then records the intended activation in `.runtime-activation.json`. It publishes `runtime.json` before switching `active.json`. If interrupted during this transition, rerun the same installer with the same locations. HarnEX verifies the prepared release, launchers, interpreter, owner marker and inventory before resuming. A forced stop may leave `.install.lock` with the installer's process ID. Confirm the installer is no longer running and inspect the lock before removing it. Leave the activation record, inventory and reference in place. Missing or conflicting evidence from an earlier installation requires inspection. An existing runtime is never inventoried again to infer ownership.
+
+When a Windows upgrade needs to add the Codex transport to an existing installer-owned environment, the installer stages the Python wheel separately. It records only newly published package files in `runtime-transport.json`. If publication stops with `.runtime-transport.pending.json` present, rerun the same installer with Codex integration enabled. It checks the staged directory identities and hashes before finishing the move. Uninstall checks these files against their original hashes and preserves user additions and edits. An incompatible existing package is preserved for review.
 
 ## Path boundaries
 

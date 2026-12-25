@@ -59,6 +59,66 @@ class ExternalSourcesTests(unittest.TestCase):
         self.assertEqual((self.external / 'model.py').read_bytes(), original + b'# changed\n')
         self.assertFalse((self.root / 'library').exists())
 
+    def test_file_binding_never_expands_to_a_replacement_directory(self):
+        """Require an explicit new selection before walking a former file path."""
+        source = self.external / 'model.py'
+        self.execute('add', str(source), '--name', 'one')
+        source.rename(self.external / 'old.py')
+        source.mkdir()
+        (source / 'extra.py').write_text('pass')
+        with mock.patch.object(graft, '_invoke', return_value={'text': 'primary', 'hits': 1}) as invoke, \
+             mock.patch.object(graft_sources, 'snapshot', side_effect=AssertionError('Unexpected snapshot')):
+            result = self.execute('query', 'model')
+        invoke.assert_called_once()
+        self.assertIn('changed type', result['externalWarning'])
+        self.assertTrue(result['text'].startswith('primary'))
+        self.assertEqual(self.execute('status')['externalSourceKinds'], {'one': 'file'})
+        self.execute('add', str(source), '--name', 'one')
+        self.assertEqual(self.execute('status')['externalSourceKinds'], {'one': 'directory'})
+        source.rename(self.external / 'saved')
+        source.write_text('pass')
+        with mock.patch.object(graft, '_invoke', return_value={'text': 'primary', 'hits': 1}):
+            self.assertIn('changed type', self.execute('query', 'model')['externalWarning'])
+        self.execute('remove', 'one')
+        self.assertEqual(self.execute('status')['externalSourceKinds'], {})
+
+    def test_old_bindings_require_individual_reselection_without_reading_them(self):
+        """Reconfirm a single source without guessing the kind of any other binding."""
+        source = self.external / 'model.py'
+        self.execute('add', str(source), '--name', 'one')
+        self.execute('add', str(self.external), '--name', 'two')
+        path = graft.storage(self.root) / 'settings.json'
+        settings = graft._load(path)
+        del settings['externalSourceKinds']
+        graft._save(path, settings)
+        before = path.read_bytes()
+        with mock.patch.object(graft, '_invoke', return_value={'text': 'primary', 'hits': 1}), \
+             mock.patch.object(graft_sources, 'select', side_effect=AssertionError('No implicit re-selection')):
+            self.assertIn('one, two', self.execute('status')['externalWarning'])
+            self.assertIn('one, two', self.execute('query', 'model')['externalWarning'])
+        self.assertEqual(path.read_bytes(), before)
+        self.execute('add', str(source), '--name', 'one')
+        self.execute('disable')
+        with mock.patch.object(graft.shutil, 'which', return_value='/node'), mock.patch.object(graft, '_invoke', return_value={}):
+            self.execute('enable', '--package', str(self.base / 'package'))
+        status = self.execute('status')
+        self.assertEqual(status['externalSourceKinds'], {'one': 'file'})
+        self.assertEqual(status['externalSources'], settings['externalSources'])
+        self.assertIn('two', status['externalWarning'])
+        self.execute('remove', 'two')
+        self.assertNotIn('externalWarning', self.execute('status'))
+
+    def test_invalid_source_kind_does_not_authorize_a_broader_scan(self):
+        """Reject unknown labels and types before changing a settings record."""
+        path = graft.storage(self.root) / 'settings.json'
+        settings = graft._load(path)
+        for kinds in ({'library': 'any'}, {'unbound': 'directory'}, [], None):
+            graft._save(path, dict(settings, externalSources={'library': str(self.external)}, externalSourceKinds=kinds))
+            before = path.read_bytes()
+            with self.assertRaisesRegex(ValueError, 'source types'):
+                self.execute('add', str(self.external), '--name', 'library')
+            self.assertEqual(path.read_bytes(), before)
+
     def test_invalid_sources_do_not_change_settings(self):
         path = graft.storage(self.root) / 'settings.json'
         before = path.read_bytes()
@@ -78,7 +138,7 @@ class ExternalSourcesTests(unittest.TestCase):
     def test_snapshot_cleanup_failure_preserves_primary_result_and_reports_backup(self):
         from harness_cli import project_installer
         self.execute('add', str(self.external), '--name', 'library')
-        files = graft_sources.collect(self.root, {'library': str(self.external)})
+        files = graft_sources.collect(self.root, {'library': str(self.external)}, kinds={'library': 'directory'})
         folder = graft.storage(self.root) / 'external'
         tree = graft_sources.snapshot(folder, files)
         original = (tree / 'library/model.py').read_bytes()
@@ -107,12 +167,12 @@ class ExternalSourcesTests(unittest.TestCase):
                 project_installer.remove_prepared_tree(backup)
 
     def test_failed_snapshot_promotion_preserves_previous_bytes_and_can_retry(self):
-        files = graft_sources.collect(self.root, {'library': str(self.external)})
+        files = graft_sources.collect(self.root, {'library': str(self.external)}, kinds={'library': 'directory'})
         folder = graft.storage(self.root) / 'external'
         tree = graft_sources.snapshot(folder, files)
         original = (tree / 'library/model.py').read_bytes()
         (self.external / 'model.py').write_text('def changed(): pass\n')
-        changed = graft_sources.collect(self.root, {'library': str(self.external)})
+        changed = graft_sources.collect(self.root, {'library': str(self.external)}, kinds={'library': 'directory'})
         from harness_cli import project_installer
         replace = project_installer.os.replace
         def fail(source, target):
@@ -257,7 +317,7 @@ class ExternalSourcesTests(unittest.TestCase):
             graft._invoke(REPO, self.root, link, {}, 'query', timeout=1)
         for location in (link, link / 'model.py'):
             with self.assertRaisesRegex(ValueError, 'symlinks|reparse'):
-                graft_sources.collect(self.root, {'registered': str(location)})
+                graft_sources.collect(self.root, {'registered': str(location)}, kinds={'registered': 'directory'})
         # Selecting a broader directory must not silently follow that same link.
         container = self.base / 'external-container'
         container.mkdir()
@@ -269,4 +329,4 @@ class ExternalSourcesTests(unittest.TestCase):
             nested.symlink_to(self.external, target_is_directory=True)
             self.addCleanup(lambda: nested.unlink(missing_ok=True))
         with self.assertRaisesRegex(ValueError, 'nested link'):
-            graft_sources.collect(self.root, {'selected': str(container)})
+            graft_sources.collect(self.root, {'selected': str(container)}, kinds={'selected': 'directory'})

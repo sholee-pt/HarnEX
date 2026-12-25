@@ -146,8 +146,13 @@ class Controls:
             from .windows_job import spawn
         else:
             spawn = asyncio.create_subprocess_exec
+        command = list(arguments)
+        if not global_command:
+            # Maintenance owns the project option above its action subparsers.
+            index = 1 if command[0] == 'maintenance' else len(command)
+            command[index:index] = ['--project', str(root)]
         starting = asyncio.create_task(spawn(sys.executable, '-B', str(self.source / 'harness.py'),
-            '--no-update-check', *arguments, *([] if global_command else ['--project', str(root)]), stdin=asyncio.subprocess.DEVNULL,
+            '--no-update-check', *command, stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT, env=env, cwd=root, start_new_session=True))
         interrupted = False
         while True:
@@ -517,7 +522,10 @@ class Controls:
             raise ValueError('Unsupported local command')
         if command == 'jev' and any(word in {'login', 'logout', '--replace-key'} for word in arguments):
             return 'Run harnex jev login/logout in your terminal. Never paste API keys into a Codex conversation.'
-        if any(word.startswith('-') and word.partition('=')[0] not in LOCAL_OPTIONS[command] for word in arguments):
+        options = LOCAL_OPTIONS[command]
+        if command == 'maintenance' and arguments[:1] == ['observe']:
+            options += ('--runtime',)
+        if any(word.startswith('-') and word.partition('=')[0] not in options for word in arguments):
             raise ValueError('Use the terminal CLI for this option. Project and runtime come from the current conversation.')
         if command == 'routing' and not arguments:
             arguments = ['--adaptive', 'status']

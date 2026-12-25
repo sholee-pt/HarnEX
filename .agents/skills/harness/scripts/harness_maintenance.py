@@ -59,7 +59,8 @@ def default_state():
 
 
 def checked(path):
-    path = Path(os.path.abspath(Path(path).expanduser()))
+    """Validate every state or hook marker component, including long Windows paths."""
+    path = harness_state.io_path(Path(os.path.abspath(Path(path).expanduser())))
     for parent in (path, *path.parents):
         if parent.is_symlink() or (os.path.lexists(parent) and
                 getattr(parent.lstat(), 'st_file_attributes', 0) & 0x400):
@@ -679,7 +680,10 @@ class Maintenance:
             # cause repeated model work on the same unresolved batch.
             self._expire(state)
             raw_id = event.get('session_id')
-            if not isinstance(raw_id, str) or not raw_id or len(raw_id) > 256:
+            if not isinstance(raw_id, str) or not raw_id.strip() or len(raw_id) > 256 or not raw_id.isprintable():
+                if state['mode'] != 'off' and kind in {'SessionStart', 'UserPromptSubmit', 'SubagentStart'}:
+                    state['trackingIncomplete'] = True
+                    return 'Harness maintenance paused: missing or invalid session identifier. Existing harness remains active.'
                 return ''
             session_id = self.store.fingerprint(raw_id.encode())
             if kind == 'SessionEnd':
@@ -699,7 +703,13 @@ class Maintenance:
             if kind in {'SubagentStart', 'SubagentStop'}:
                 if state['mode'] == 'off' and kind == 'SubagentStart':
                     return ''
-                child = self.store.fingerprint(str(event.get('agent_id', 'unknown')).encode())
+                agent = event.get('agent_id')
+                if not isinstance(agent, str) or not agent.strip() or len(agent) > 256 or not agent.isprintable():
+                    if kind == 'SubagentStart':
+                        state['trackingIncomplete'] = True
+                        return 'Harness maintenance paused: missing or invalid child identifier. Existing harness remains active.'
+                    return ''
+                child = self.store.fingerprint(agent.encode())
                 if kind == 'SubagentStart' and child not in session['children']:
                     if len(session['children']) >= 64:
                         state['trackingIncomplete'] = True

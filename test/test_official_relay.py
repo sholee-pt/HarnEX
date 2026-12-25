@@ -76,6 +76,32 @@ class PolicyTests(unittest.TestCase):
         resumed.response({'result': {'thread': {'id': 't1'}, 'model': 'gpt-5.6-sol'}}, 'thread/resume', {'model': 'gpt-5.6-sol'})
         self.assertTrue(resumed.enabled('t1'))
 
+    def test_effort_only_settings_disable_auto_only_after_success(self):
+        """An accepted reasoning-only change is a manual selection on the current thread."""
+        for option in ({'effort': 'low'}, {'reasoningEffort': 'low'},
+                       {'collaborationMode': {'settings': {'reasoning_effort': 'low'}}}):
+            with self.subTest(option=option):
+                self.policy.settings({'threadId': 't1', 'model': relay.ALIAS})
+                self.policy.seed('t1', {'model': 'gpt-5.6-sol', 'effort': 'high'})
+                params = {'threadId': 't1', **option}
+                method = 'thread/settings/update'
+                self.assertEqual(self.policy.request(method, params), params)
+                self.policy.response({'error': {'message': 'rejected'}}, method, params)
+                self.assertTrue(self.policy.enabled('t1'))
+                self.assertEqual(self.policy.contexts['t1'].effort, 'high')
+                self.assertEqual(self.policy.request(method, params), params)
+                self.policy.response({'result': {}}, method, params)
+                self.assertFalse(self.policy.enabled('t1'))
+                self.assertEqual(self.saved[-1], ('t1', False))
+                self.assertEqual(self.policy.contexts['t1'].effort, 'low')
+                task = {'threadId': 't1', 'input': [{'type': 'text', 'text': 'Review the whole repository.'}]}
+                self.assertEqual(self.policy.request('turn/start', task), task)
+        self.policy.settings({'threadId': 't1', 'model': relay.ALIAS})
+        with self.assertRaises(relay.SelectionRequired):
+            self.policy.request(method, {'threadId': 't1', 'effort': 'removed'})
+        self.policy.response({'result': {}}, method, {'threadId': 't1', 'approvalPolicy': 'on-request'})
+        self.assertTrue(self.policy.enabled('t1'))
+
     def test_config_alias_is_never_persisted_and_other_edits_pass_unchanged(self):
         params = {'edits': [{'keyPath': 'model', 'value': relay.ALIAS},
             {'keyPath': 'model_reasoning_effort', 'value': 'medium'}, {'keyPath': 'sandbox_mode', 'value': 'read-only'}]}

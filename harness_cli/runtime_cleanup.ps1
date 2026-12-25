@@ -32,6 +32,7 @@ try {
     if ($parent -and -not $parent.WaitForExit(600000)) { throw 'Runtime is still running' }
     $root = Checked-Path $plan.root
     $receipt = Join-Path $root '.harness-runtime-files.json'
+    [void](Checked-Path $receipt)
     if ((Get-FileHash -LiteralPath $receipt -Algorithm SHA256).Hash.ToLowerInvariant() -cne $plan.receiptSha256) { throw 'Runtime receipt changed' }
     $owner = Join-Path $root '.harness-runtime-owner'
     [void](Checked-Path $owner)

@@ -53,6 +53,10 @@ harnex checkpoint remove --project /project --store ~/.local/state/harness-check
 
 `record` and `quiesce` must receive the `--attempt` returned for that execution. Missing or stale tokens cannot update a new attempt. Legacy entries without a token remain readable; new starts always issue one.
 
+같은 시도의 관찰 결과는 `running` → `stop-requested` → `idle` → `stopped` → `closed` 순서로만 갱신할 것. 관찰하지 않은 중간 상태는 건너뛸 수 있음. 동일 상태를 다시 보고할 수 있으나 이미 지나간 상태로 되돌리지 말 것. 새 시도는 `start`로 시작할 것.
+
+`status`의 `planMatchesRun`은 작업 ID 집합과 각 계약이 모두 일치할 때만 참임. 입력·출력 파일의 변경과 재사용 가능 여부는 `pending`과 `reusable`에서 별도로 확인할 것.
+
 A completed result does not establish that an agent stopped writing. Record `idle`, `stopped` or `closed` only from an actual native observation. `stop-requested` retains ownership. These records are explicitly caller-observed; the helper cannot authenticate native tool activity by itself. Use existing runtime receipts for stronger evidence. The store enforces one active writer and at most eight active tasks across its runs. This is advisory coordination, not an OS sandbox or a registry of unrelated Codex sessions/stores. Preserve actual native isolation and existing permissions; if other writers cannot be ruled out, do not dispatch another writer.
 
 Read the task's current inputs, changed decisions and acceptance requirements before dispatch or reassignment. Pass a concise task packet, not the entire conversation or every role's instructions. Reuse a qualified idle agent when appropriate. Preserve question/answer and review relationships through the existing bounded coordination packets and relay hashes; checkpoints do not add a raw communication log.

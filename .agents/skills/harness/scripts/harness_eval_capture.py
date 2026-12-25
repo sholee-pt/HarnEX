@@ -8,6 +8,7 @@ import inspect
 import os
 import platform
 import queue
+import re
 import shutil
 import signal
 import subprocess
@@ -363,21 +364,24 @@ def parse_jsonl(lines: Iterable[str], *, capture_final_message: bool = False) ->
 
 def resolve_codex(binary: str, environment: dict[str, str]) -> str:
     """Use one native executable for preflight and capture, without batch expansion."""
-    if os.name == "nt" and binary == "codex":
-        binary = environment.get("HARNESS_EVAL_CODEX_EXE") or binary
-    if os.name == "nt" and not os.path.dirname(binary):
-        # On Python 3.11 shutil.which() implicitly prepends the working directory.
-        for entry in environment.get("PATH", "").split(os.pathsep):
-            if not os.path.isabs(entry):
-                continue
-            candidate = shutil.which(os.path.join(entry, binary))
-            if candidate:
-                binary = candidate
-                break
-    elif not os.path.isabs(binary):
+    if os.name == "nt":
+        if binary == "codex":
+            binary = environment.get("HARNESS_EVAL_CODEX_EXE") or binary
+        if binary.lower().endswith((".bat", ".cmd")):
+            raise CaptureError("A batch launcher cannot run a controlled evaluation. Use harnex helper harness_eval or --codex-binary PATH_TO_CODEX.EXE.")
+        # Avoid both Python 3.11's implicit current directory and a second OS search.
+        if os.path.dirname(binary):
+            candidates = [binary]
+        else:
+            name = binary if binary.lower().endswith(".exe") else binary + ".exe"
+            candidates = (os.path.join(entry, name) for entry in environment.get("PATH", "").split(os.pathsep))
+        for candidate in candidates:
+            if (os.path.isabs(candidate) and (os.sep != "\\" or os.path.splitdrive(candidate)[0])
+                    and candidate.lower().endswith(".exe") and os.path.isfile(candidate)):
+                return os.path.abspath(candidate)
+        raise CaptureError("Cannot resolve a native Windows executable. Use --codex-binary PATH_TO_CODEX.EXE.")
+    if not os.path.isabs(binary):
         binary = shutil.which(binary, path=environment.get("PATH")) or binary
-    if os.name == "nt" and binary.lower().endswith((".bat", ".cmd")):
-        raise CaptureError("A batch launcher cannot run a controlled evaluation. Use harnex helper harness_eval or --codex-binary PATH_TO_CODEX.EXE.")
     return os.path.abspath(binary) if os.path.dirname(binary) else binary
 
 
@@ -409,7 +413,8 @@ def codex_preflight(
     except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
         raise CaptureError(f"Codex CLI preflight failed: {type(exc).__name__}") from exc
     required = {"--json", "--ephemeral", "--ignore-user-config", "--ignore-rules", "--sandbox", "--cd"}
-    missing = sorted(flag for flag in required if flag not in help_text)
+    advertised = set(re.findall(r"(?<![\w-])--[\w-]+(?=[\s=,]|$)", help_text))
+    missing = sorted(required - advertised)
     if missing:
         raise CaptureError(f"Codex CLI is missing required flags: {', '.join(missing)}")
     return version

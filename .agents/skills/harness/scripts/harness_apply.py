@@ -843,24 +843,30 @@ def apply_application(application: dict) -> dict:
         return _apply_application(application)
 
 
-def _apply_application(application: dict) -> dict:
-    action_by_path = application_actions(application)
-    desired_modes = application_modes(application)
-    root = application["manifestPath"].parents[1]
+def _check_application_inputs(root: Path, application: dict, action_by_path: dict, phase: str) -> None:
+    """Check the live instruction precedence, router ownership and source evidence."""
     if application.get("instructionRelative") != harness_state.active_instruction_relative(root):
-        raise PlanError("active Codex instruction changed before apply; review the current configuration")
+        raise PlanError(f"active Codex instruction changed before {phase}; review the current configuration")
     for relative in harness_state.marked_instructions(root):
         if relative != application["instructionRelative"]:
-            raise PlanError(f"unexpected Harness markers in {relative} before apply")
+            raise PlanError(f"unexpected Harness markers in {relative} before {phase}")
     harness_state.check_instruction_capacity(root, application["instructionRelative"], application["instructionText"])
     if action_by_path.get(".harness/manifest.json") == "create":
         if harness_state.has_router_content(root, excluding=action_by_path):
-            raise PlanError("Project router files appeared before apply. Preserve them and review their ownership.")
+            raise PlanError(f"Project router files appeared before {phase}. Preserve them and review their ownership.")
     for entry in application["evidencePreconditions"]:
         relative, expected = entry["path"], entry["sha256"]
         path = harness_state.resolve_inside(root, relative, must_exist=True)
         if harness_state.digest_bytes(harness_state.evidence_content(root, entry, path.read_bytes())) != expected:
-            raise PlanError(f"source evidence changed before apply; review the current source: {relative}")
+            raise PlanError(f"source evidence changed before {phase}; review the current source: {relative}")
+
+
+def _apply_application(application: dict) -> dict:
+    """Recheck the plan on both sides of publication while rollback is available."""
+    action_by_path = application_actions(application)
+    desired_modes = application_modes(application)
+    root = application["manifestPath"].parents[1]
+    _check_application_inputs(root, application, action_by_path, "apply")
     journal = harness_transaction.prepare_transaction(
         root,
         application_outputs(application),
@@ -870,9 +876,19 @@ def _apply_application(application: dict) -> dict:
         desired_modes,
         application["managedPreconditions"],
     )
+    def before_commit() -> None:
+        """Recheck inputs and retained managed files outside the write journal."""
+        unchanged = {path: action for path, action in action_by_path.items() if action == "unchanged"}
+        retained = [entry for entry in application["managedPreconditions"] if entry["path"] not in action_by_path]
+        harness_transaction._validate_preconditions(
+            root, unchanged, application["originalHashes"], application["originalModes"], retained
+        )
+        _check_application_inputs(root, application, action_by_path, "commit")
+
     if journal is None:
+        before_commit()
         return {"state": "unchanged", "writes": 0, "cleaned": True}
-    return harness_transaction.apply_transaction(root, journal)
+    return harness_transaction.apply_transaction(root, journal, before_commit=before_commit)
 
 
 def main() -> int:

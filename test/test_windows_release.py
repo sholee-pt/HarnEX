@@ -91,7 +91,7 @@ class WindowsReleaseTests(unittest.TestCase):
 
     def test_official_windows_supplement_publishes_only_zip_and_installer(self):
         """Require the same Linux source and allow idempotent publication without a patched UI."""
-        version = '0.39.0-beta'
+        version = '0.40.0-beta'
         self.source.return_value = (version, *self.source.return_value[1:])
         dist = self.root / 'official'
         bootstraps = {name: (ROOT / 'installer' / name).read_bytes() for name in ('install_harnex.sh', 'install_harnex.ps1')}
@@ -102,7 +102,7 @@ class WindowsReleaseTests(unittest.TestCase):
         self.save_original()
         self.save_sums()
         merged, sums, additions = release.prepare(dist, self.published, self.commit)
-        self.assertEqual(set(additions), {'install_harnex.ps1', 'harness-codex-0.39.0-beta-windows.zip'})
+        self.assertEqual(set(additions), {'install_harnex.ps1', 'harness-codex-0.40.0-beta-windows.zip'})
         self.assertNotIn('nativeUi', merged)
         self.assertEqual(merged['platforms'], ['linux', 'windows'])
         self.assertEqual(len(sums), 4)
@@ -117,7 +117,7 @@ class WindowsReleaseTests(unittest.TestCase):
 
     def test_interrupted_metadata_upload_keeps_windows_undiscoverable_until_retry(self):
         """Expose the Windows installer only after the checksums are published."""
-        version = '0.39.0-beta'
+        version = '0.40.0-beta'
         self.source.return_value = (version, *self.source.return_value[1:])
         bootstrap = 'install_harnex.ps1'
         bootstraps = {name: (ROOT / 'installer' / name).read_bytes() for name in ('install_harnex.sh', bootstrap)}

@@ -73,6 +73,9 @@ def _windows_batch_parent() -> bool:
 
 def prepare(data_root: Path, *, locked=False) -> dict:
     root = dist._storage_path(data_root)
+    from .footprint import PENDING_TRANSPORT
+    if os.path.lexists(root / dist.RUNTIME_ACTIVATION) or os.path.lexists(root / PENDING_TRANSPORT):
+        raise ValueError('Runtime activation is pending; rerun the same installer before uninstalling')
     verified = {root / name: _fingerprint(root / name)[0] for name in ('.harness-tool.json', 'active.json')}
     state = dist.installed_status(root)
     verified.update({Path(path): digest for path, digest in state['launchers'].items()})
@@ -112,10 +115,14 @@ def prepare(data_root: Path, *, locked=False) -> dict:
         expected.add(migration_lock)
     runtime = None
     if (root / 'runtime.json').exists():
-        from .footprint import inspect
+        from .footprint import inspect, include_transport, TRANSPORT
         runtime = inspect(dist._read_json(root / 'runtime.json'), root)
         verified[root / 'runtime.json'] = _fingerprint(root / 'runtime.json')[0]
         expected.add(root / 'runtime.json')
+        if os.name == 'nt' and os.path.lexists(root / TRANSPORT):
+            runtime = include_transport(runtime, root)
+            verified[root / TRANSPORT] = _fingerprint(root / TRANSPORT)[0]
+            expected.add(root / TRANSPORT)
     from .native_ui import removal_files
     from . import codex_integration, integration_path
     integration = codex_integration.read(root)
