@@ -196,7 +196,11 @@ for argument in "$@"; do
   case "$argument" in --no-modify-path|--no-codex-integration) prepare_integration=false ;; esac
 done
 if [[ "$prepare_integration" == true && "$(uname -s)" == Linux ]]; then
-  "${installer_runner[@]}" "$selected_python" -B -c 'import sys; sys.path.insert(0, sys.argv[1]); from harness_cli.auto_relay import dependency; dependency(install=True)' "$source_dir" >> "$install_log" 2>&1
+  if [[ "$direct_runtime" == true ]]; then
+    "$selected_python" -B -c 'import sys; sys.path.insert(0, sys.argv[1]); from harness_cli.footprint import prepare_transport; prepare_transport(*sys.argv[2:])' "$source_dir" "$data_directory" "$runtime_root" >> "$install_log" 2>&1
+  else
+    "${installer_runner[@]}" "$selected_python" -B -c 'import sys; sys.path.insert(0, sys.argv[1]); from harness_cli.auto_relay import dependency; dependency(install=True)' "$source_dir" >> "$install_log" 2>&1
+  fi
 fi
 HARNESS_INSTALL_EXPECTED_PREFIX="$selected_prefix" "${installer_runner[@]}" "$selected_python" -B "$source_dir/harness.py" install "$@" "${owned_runtime[@]}" >> "$install_log" 2>&1
 finish_step

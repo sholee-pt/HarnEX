@@ -61,6 +61,17 @@ class CodexIntegrationTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'Modified'):
                 project._codex_command('codex')
 
+    def test_late_integration_tracks_the_transport_in_the_owned_runtime(self):
+        """Use the same inventory as a reinstall when enabling Codex later."""
+        from harness_cli import auto_relay, footprint
+        runtime = self.root / 'runtime'
+        dist._write_json(self.data / 'runtime.json', {'root': str(runtime)})
+        with mock.patch.object(footprint, 'prepare_transport', side_effect=ValueError('owned runtime')) as prepare, \
+                mock.patch.object(auto_relay, 'dependency', side_effect=AssertionError('Untracked install')), \
+                self.assertRaisesRegex(ValueError, 'owned runtime'):
+            integration.install(self.data, self.src, registry=self.registry)
+        prepare.assert_called_once_with(self.data, runtime)
+
     def test_unknown_executable_cannot_shadow_managed_codex(self):
         """Refuse a preexisting command even if its extension differs from our wrapper."""
         from harness_cli import auto_relay, official_codex

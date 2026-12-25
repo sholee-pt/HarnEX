@@ -13,6 +13,7 @@ import re
 import stat
 import subprocess
 import sys
+import sysconfig
 import tempfile
 
 from . import distribution as dist
@@ -24,7 +25,6 @@ RECEIPT = '.harness-runtime-files.json'
 TRANSPORT = 'runtime-transport.json'
 PENDING_TRANSPORT = '.runtime-transport.pending.json'
 TRANSPORT_DIRS = ('websockets', 'websockets-15.0.1.dist-info')
-SITE_PACKAGES = 'envs/harness/Lib/site-packages'
 
 
 def _relative(name: str) -> str:
@@ -212,7 +212,19 @@ def inspect(reference: dict, data_root: Path) -> dict:
     return {**value, 'receiptSha256': reference['receiptSha256']}
 
 
-def _transport_files(staged: Path) -> tuple[dict, list]:
+def _transport_site(root: Path) -> Path:
+    """Resolve Python's package directory only within the selected dedicated runtime."""
+    prefix = root / 'envs/harness'
+    if os.name == 'nt':
+        return dist._storage_path(prefix / 'Lib/site-packages')
+    site = dist._storage_path(sysconfig.get_path('purelib', vars={'base': str(prefix), 'platbase': str(prefix)}))
+    if (not site.is_relative_to(prefix)
+            or not re.fullmatch(r'lib(?:64)?/python[0-9]+\.[0-9]+t?/site-packages', site.relative_to(prefix).as_posix())):
+        raise ValueError('Python package directory is outside the dedicated runtime; files preserved')
+    return site
+
+
+def _transport_files(staged: Path, relative_site: str) -> tuple[dict, list]:
     """Inventory only the two new wheel directories in a private pip target."""
     # pip --target can also generate a console command. Never add it to PATH.
     for directory in ('bin', 'Scripts'):
@@ -228,22 +240,23 @@ def _transport_files(staged: Path) -> tuple[dict, list]:
     files, directories = {}, []
     for path in staged.rglob('*'):
         dist._storage_path(path)
-        name = SITE_PACKAGES + '/' + path.relative_to(staged).as_posix()
+        name = relative_site + '/' + path.relative_to(staged).as_posix()
         if path.is_dir():
             directories.append(name)
         else:
             files[name] = _entry(path)
         if len(files) + len(directories) > 1024:
             raise ValueError('Staged Codex transport exceeds its file limit')
-    if not all(SITE_PACKAGES + '/' + name in files for name in ('websockets/asyncio/server.py', TRANSPORT_DIRS[1] + '/METADATA')):
+    if not all(relative_site + '/' + name in files for name in ('websockets/asyncio/server.py', TRANSPORT_DIRS[1] + '/METADATA')):
         raise ValueError('Incomplete staged Codex transport')
     return files, sorted(directories)
 
 
 def include_transport(plan: dict, data_root: Path) -> dict:
-    """Add only verified Windows transport files to the base runtime cleanup plan."""
+    """Keep the verified supplement available after the CLI receipts are removed."""
     path = dist._storage_path(data_root / TRANSPORT)
-    return _merge_transport(plan, dist._read_json(path))
+    value = dist._read_json(path)
+    return {**_merge_transport(plan, value), 'transportReceipt': value}
 
 
 def _merge_transport(plan: dict, value: dict) -> dict:
@@ -254,7 +267,9 @@ def _merge_transport(plan: dict, value: dict) -> dict:
             or value['receiptSha256'] != plan['receiptSha256'] or not isinstance(files, dict)
             or not isinstance(directories, list) or not files or len(files) + len(directories) > 1024):
         raise ValueError('Invalid transport ownership record; files preserved')
-    roots = tuple(SITE_PACKAGES + '/' + name for name in TRANSPORT_DIRS)
+    root = Path(plan['root'])
+    relative_site = _transport_site(root).relative_to(root).as_posix()
+    roots = tuple(relative_site + '/' + name for name in TRANSPORT_DIRS)
     prior = {name.casefold() for name in [*plan['files'], *plan['directories']]}
     for name in [*files, *directories]:
         if not isinstance(name, str):
@@ -274,6 +289,9 @@ def _merge_transport(plan: dict, value: dict) -> dict:
 
 def _finish_transport(data_root: Path, plan: dict, site: Path) -> None:
     """Resume an interrupted wheel publication by matching both directory identities."""
+    from .project import _state_module
+    state = _state_module()
+    relative_site = site.relative_to(plan['root']).as_posix()
     pending = dist._storage_path(data_root / PENDING_TRANSPORT)
     record = dist._read_json(pending)
     stage, identities, value = record.get('stage'), record.get('identities'), record.get('receipt')
@@ -294,12 +312,14 @@ def _finish_transport(data_root: Path, plan: dict, site: Path) -> None:
                 or source.exists() and os.path.lexists(target)):
             raise ValueError('Codex transport changed during setup; files preserved')
         for path, fingerprint in value['files'].items():
-            if path.startswith(SITE_PACKAGES + '/' + name + '/'):
-                relative = PurePosixPath(path).relative_to(SITE_PACKAGES, name)
+            if path.startswith(relative_site + '/' + name + '/'):
+                relative = PurePosixPath(path).relative_to(relative_site, name)
                 if _entry(dist._storage_path(current / relative)) != fingerprint:
                     raise ValueError('Codex transport files changed during setup; files preserved')
         if current == source:
-            source.rename(target)
+            state.move_exclusive(source, target)
+            state.sync_directory(site)
+            state.sync_directory(staged)
     if not receipt.exists():
         dist._write_json(receipt, value, expected=None)
     if dist._read_json(receipt) != value:
@@ -309,8 +329,8 @@ def _finish_transport(data_root: Path, plan: dict, site: Path) -> None:
     dist._guarded_metadata(pending, (json.dumps(record, indent=2, sort_keys=True) + '\n').encode(), None)
 
 
-def prepare_windows_transport(data_root: Path, root: Path) -> None:
-    """Extend an existing, owned Windows environment without adopting other package files."""
+def prepare_transport(data_root: Path, root: Path) -> None:
+    """Extend an existing, owned environment without adopting other package files."""
     import importlib
     from . import auto_relay
     root, data_root = dist._storage_path(root), dist._storage_path(data_root)
@@ -318,7 +338,9 @@ def prepare_windows_transport(data_root: Path, root: Path) -> None:
         reference = record(root, data_root, attach=False)
         plan = inspect(reference, data_root)
         receipt = dist._storage_path(data_root / TRANSPORT)
-        site = dist._storage_path(root / SITE_PACKAGES)
+        site = _transport_site(root)
+        if Path(sys.prefix).resolve() != root / 'envs/harness' or not site.is_dir():
+            raise ValueError('Python package directory does not match the dedicated runtime; files preserved')
         pending = dist._storage_path(data_root / PENDING_TRANSPORT)
         if pending.exists():
             _finish_transport(data_root, plan, site)
@@ -331,13 +353,12 @@ def prepare_windows_transport(data_root: Path, root: Path) -> None:
             return
         except ValueError:
             pass
-        if (Path(sys.prefix).resolve() != root / 'envs/harness' or not site.is_dir()
-                or any(site.glob('websockets*.dist-info')) or os.path.lexists(site / 'websockets')):
+        if any(site.glob('websockets*.dist-info')) or os.path.lexists(site / 'websockets'):
             raise ValueError('Existing or incompatible Codex transport preserved; inspect the runtime')
         staged = Path(tempfile.mkdtemp(prefix='.transport-', dir=site))
         try:
             auto_relay.install_transport(target=staged)
-            files, directories = _transport_files(staged)
+            files, directories = _transport_files(staged, site.relative_to(root).as_posix())
             value = dist._migration_seal({'schema': 1, 'receiptSha256': reference['receiptSha256'],
                                           'files': files, 'directories': directories})
             _merge_transport(plan, value)
@@ -384,7 +405,10 @@ def _file(root: Path, relative: str) -> Path:
 
 def cleanup(plan: dict) -> list[str]:
     """Unix permits unlinking the running interpreter; retain unknown/changed files."""
+    transport = plan.get('transportReceipt')
     plan = inspect({'schema': 1, 'root': plan['root'], 'receiptSha256': plan['receiptSha256']}, Path(plan['dataRoot']))
+    if transport is not None:
+        plan = _merge_transport(plan, transport)
     root = dist._storage_path(plan['root'])
     previous = _runtime_binding(root, Path(plan['dataRoot'])).path(str(root / 'envs/harness'), reverse=True)
     remaining = []

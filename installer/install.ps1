@@ -343,7 +343,7 @@ try {
         # Prepare the transport before the installer seals its runtime inventory.
         $transport = 'import sys; sys.path.insert(0, sys.argv[1]); from harness_cli.auto_relay import dependency; dependency(install=True)'
         if ($ownedRuntime -and -not $freshRuntime) {
-            $transport = 'import sys; from pathlib import Path; sys.path.insert(0,sys.argv[1]); from harness_cli.footprint import prepare_windows_transport; prepare_windows_transport(Path(sys.argv[2]),Path(sys.argv[3]))'
+            $transport = 'import sys; sys.path.insert(0,sys.argv[1]); from harness_cli.footprint import prepare_transport; prepare_transport(*sys.argv[2:])'
             Invoke-HarnessConda run --no-capture-output @environmentSelector $selectedPython -B -c $transport $SourceRoot $DataDir $ownedRuntime | Out-Null
         } else {
             Invoke-HarnessConda run --no-capture-output @environmentSelector $selectedPython -B -c $transport $SourceRoot | Out-Null

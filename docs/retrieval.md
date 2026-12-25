@@ -114,7 +114,9 @@ An external binding is a local read selection, not permission to modify that cod
 From v0.40.0-beta, `graft add` records whether the selection was a file or a
 directory. If its type changes, the external query stops before reading the
 replacement. Review the new selection and repeat the same `graft add` command
-to accept it, or use `graft remove NAME` to forget it.
+to accept it, or use `graft remove NAME` to forget it. If several selections
+change, confirm them one at a time. Queries resume external search once all
+typed paths are valid again. Remove missing bindings that you no longer need.
 
 Earlier bindings without a recorded type are listed by `harnex graft status`
 and skipped until individually confirmed. Other confirmed bindings can still

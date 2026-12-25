@@ -119,7 +119,7 @@ def prepare(data_root: Path, *, locked=False) -> dict:
         runtime = inspect(dist._read_json(root / 'runtime.json'), root)
         verified[root / 'runtime.json'] = _fingerprint(root / 'runtime.json')[0]
         expected.add(root / 'runtime.json')
-        if os.name == 'nt' and os.path.lexists(root / TRANSPORT):
+        if os.path.lexists(root / TRANSPORT):
             runtime = include_transport(runtime, root)
             verified[root / TRANSPORT] = _fingerprint(root / TRANSPORT)[0]
             expected.add(root / TRANSPORT)

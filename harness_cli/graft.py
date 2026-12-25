@@ -330,7 +330,7 @@ def execute(args, source_root, *, expected_folder=None):
                 sources[args.name] = str(selected)
                 kinds[args.name] = 'directory' if selected.is_dir() else 'file'
                 valid_sources(sources)
-                collect(root, sources, kinds=kinds)
+                collect(root, sources, kinds=kinds, registering=args.name)
             else:
                 if args.name not in sources:
                     raise ValueError('Unknown external source label.')

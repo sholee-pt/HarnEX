@@ -483,21 +483,22 @@ class RuntimeOwnershipTests(unittest.TestCase):
     def test_transport_receipt_only_adds_staged_wheel_and_preserves_user_files(self):
         """Check supplemental ownership without changing the original inventory."""
         from harness_cli import auto_relay
-        site = self.runtime / footprint.SITE_PACKAGES
+        site = footprint._transport_site(self.runtime)
         site.mkdir(parents=True)
         user = site / 'mine.py'
         user.write_bytes(b'keep')
         before = (self.data / 'runtime.json').read_bytes()
         def prepare(*, target):
             """Fake only the pip subprocess's output files."""
-            for name in ('websockets/asyncio/server.py', 'websockets-15.0.1.dist-info/METADATA', 'bin/websockets.exe'):
+            script = 'bin/websockets.exe' if os.name == 'nt' else 'bin/websockets'
+            for name in ('websockets/asyncio/server.py', 'websockets-15.0.1.dist-info/METADATA', script):
                 path = target / name
                 path.parent.mkdir(parents=True)
                 path.write_bytes(b'staged')
         with mock.patch.object(sys, 'prefix', str(self.prefix)), mock.patch.object(auto_relay, 'dependency', side_effect=[ValueError(), None, None]), \
                 mock.patch.object(auto_relay, 'install_transport', side_effect=prepare) as stage:
-            footprint.prepare_windows_transport(self.data, self.runtime)
-            footprint.prepare_windows_transport(self.data, self.runtime)
+            footprint.prepare_transport(self.data, self.runtime)
+            footprint.prepare_transport(self.data, self.runtime)
             stage.assert_called_once()
         self.assertEqual((self.data / 'runtime.json').read_bytes(), before)
         plan = footprint.include_transport(self.plan(), self.data)
@@ -507,19 +508,63 @@ class RuntimeOwnershipTests(unittest.TestCase):
         if os.name == 'nt':
             with mock.patch.object(self, 'plan', return_value=plan):
                 self.windows_cleanup()
-            self.assertFalse(server.exists())
-            self.assertFalse((site / 'websockets-15.0.1.dist-info').exists())
-            self.assertEqual(user.read_bytes(), b'keep')
+        else:
+            (self.data / footprint.TRANSPORT).unlink()
+            footprint.cleanup(plan)
+        self.assertFalse(server.exists())
+        self.assertFalse((site / 'websockets-15.0.1.dist-info').exists())
+        self.assertEqual(user.read_bytes(), b'keep')
+
+    def test_posix_transport_site_rejects_unrelated_or_unexpected_directory(self):
+        """Only a normal site-packages directory inside this prefix is eligible."""
+        from types import SimpleNamespace
+        expected = self.prefix / 'lib/python3.11/site-packages'
+        with mock.patch.object(footprint, 'os', SimpleNamespace(name='posix')), \
+                mock.patch.object(footprint.sysconfig, 'get_path', return_value=str(expected)) as location:
+            self.assertEqual(footprint._transport_site(self.runtime), expected)
+            for invalid in (self.other / 'lib/python3.11/site-packages', self.prefix / 'lib/python3.11/user'):
+                location.return_value = str(invalid)
+                with self.assertRaisesRegex(ValueError, 'outside'):
+                    footprint._transport_site(self.runtime)
+
+    def test_transport_cleanup_revalidates_supplement_after_tool_removal(self):
+        """POSIX cleanup retains edited files even when the CLI home is already gone."""
+        from harness_cli import auto_relay
+        site = footprint._transport_site(self.runtime)
+        site.mkdir(parents=True)
+        def prepare(*, target):
+            """Replicate pip --target including the console script."""
+            for name in ('websockets/asyncio/server.py', 'websockets-15.0.1.dist-info/METADATA', 'bin/websockets'):
+                path = target / name
+                path.parent.mkdir(parents=True)
+                path.write_bytes(b'staged')
+        with mock.patch.object(sys, 'prefix', str(self.prefix)), mock.patch.object(auto_relay, 'dependency', side_effect=[ValueError(), None]), \
+                mock.patch.object(auto_relay, 'install_transport', side_effect=prepare):
+            footprint.prepare_transport(str(self.data), str(self.runtime))
+        plan = footprint.include_transport(self.plan(), self.data)
+        (self.data / footprint.TRANSPORT).unlink()
+        (self.data / 'runtime.json').unlink()
+        self.data.rmdir()
+        server = site / 'websockets/asyncio/server.py'
+        server.write_bytes(b'edited')
+        changed = {**plan, 'transportReceipt': {**plan['transportReceipt'], 'receiptSha256': '0' * 64}}
+        with self.assertRaisesRegex(ValueError, 'Invalid transport'):
+            footprint.cleanup(changed)
+        self.assertTrue((self.prefix / 'python.fixture').exists())
+        self.assertIn(str(server), footprint.cleanup(plan))
+        self.assertEqual(server.read_bytes(), b'edited')
+        self.assertFalse((site / 'websockets-15.0.1.dist-info').exists())
+        self.assertFalse((site / 'bin').exists())
 
     def test_transport_preserves_incompatible_existing_directory(self):
         """Never replace or claim an unrelated pre-existing package."""
         from harness_cli import auto_relay
-        existing = self.runtime / footprint.SITE_PACKAGES / 'websockets'
+        existing = footprint._transport_site(self.runtime) / 'websockets'
         existing.mkdir(parents=True)
         (existing / 'user').write_bytes(b'keep')
         with mock.patch.object(sys, 'prefix', str(self.prefix)), mock.patch.object(auto_relay, 'dependency', side_effect=ValueError()), \
                 mock.patch.object(auto_relay, 'install_transport') as stage, self.assertRaisesRegex(ValueError, 'incompatible'):
-            footprint.prepare_windows_transport(self.data, self.runtime)
+            footprint.prepare_transport(self.data, self.runtime)
         stage.assert_not_called()
         self.assertFalse((self.data / footprint.TRANSPORT).exists())
         self.assertEqual((existing / 'user').read_bytes(), b'keep')
@@ -527,7 +572,7 @@ class RuntimeOwnershipTests(unittest.TestCase):
     def test_transport_recovers_interrupted_publication(self):
         """Recover a split package and a failed final receipt write without a second pip run."""
         from harness_cli import auto_relay
-        site = self.runtime / footprint.SITE_PACKAGES
+        site = footprint._transport_site(self.runtime)
         site.mkdir(parents=True)
         def prepare(*, target):
             """Supply an isolated wheel fixture."""
@@ -535,7 +580,9 @@ class RuntimeOwnershipTests(unittest.TestCase):
                 path = target / name
                 path.parent.mkdir(parents=True)
                 path.write_bytes(b'staged')
-        rename = Path.rename
+        from harness_cli.project import _state_module
+        state = _state_module()
+        rename = state.move_exclusive
         def interrupt(path, target):
             """Fail the second move after publishing the package directory."""
             if path.name == footprint.TRANSPORT_DIRS[1]:
@@ -543,14 +590,14 @@ class RuntimeOwnershipTests(unittest.TestCase):
             return rename(path, target)
         with mock.patch.object(sys, 'prefix', str(self.prefix)), mock.patch.object(auto_relay, 'dependency', side_effect=[ValueError(), None]), \
                 mock.patch.object(auto_relay, 'install_transport', side_effect=prepare) as stage:
-            with mock.patch.object(Path, 'rename', interrupt), self.assertRaisesRegex(OSError, 'second move'):
-                footprint.prepare_windows_transport(self.data, self.runtime)
+            with mock.patch.object(state, 'move_exclusive', interrupt), self.assertRaisesRegex(OSError, 'second move'):
+                footprint.prepare_transport(self.data, self.runtime)
             self.assertTrue((self.data / footprint.PENDING_TRANSPORT).is_file())
             self.assertTrue((site / 'websockets').is_dir())
             self.assertFalse((site / footprint.TRANSPORT_DIRS[1]).exists())
             with mock.patch.object(dist, '_write_json', side_effect=OSError('receipt failed')), self.assertRaisesRegex(OSError, 'receipt failed'):
-                footprint.prepare_windows_transport(self.data, self.runtime)
-            footprint.prepare_windows_transport(self.data, self.runtime)
+                footprint.prepare_transport(self.data, self.runtime)
+            footprint.prepare_transport(self.data, self.runtime)
             stage.assert_called_once()
         self.assertFalse((self.data / footprint.PENDING_TRANSPORT).exists())
         self.assertTrue((self.data / footprint.TRANSPORT).is_file())

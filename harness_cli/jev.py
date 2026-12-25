@@ -302,12 +302,13 @@ def advise(root, question, candidates):
                 state['callsToday'] += 1
                 state['metrics']['calls'] += 1
                 _save(path, state)  # Reserve budget even if the child is interrupted.
-                if path != _path(root):
-                    return {'state': 'preferences-changed'}
                 try:
-                    ready = _load(checked_path(settings)) == preferences and retrieval_ready(root, preferences)
+                    ready = (path == _path(root) and _load(checked_path(settings)) == preferences
+                             and retrieval_ready(root, preferences))
                 except (OSError, ValueError):
                     ready = False
+                if _read(checked_path(path)) != state:
+                    return {'state': 'preferences-changed'}
                 if not ready:
                     state['callsToday'] -= 1
                     state['metrics']['calls'] -= 1

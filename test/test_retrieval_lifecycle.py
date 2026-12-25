@@ -142,6 +142,40 @@ class RetrievalLifecycleTests(unittest.TestCase):
         self.assertEqual(state['callsToday'], 0)
         self.assertEqual(state['metrics']['calls'], 0)
 
+    def test_replaced_project_does_not_charge_original_jev_budget(self):
+        """Cancel only the original reservation when a directory is replaced."""
+        parser = main.build_parser(REPO)
+        jev.execute(parser.parse_args(['jev', 'enable', '--daily-calls', '1', '--project', str(self.root)]), REPO)
+        original = jev._path(self.root)
+        save = jev._save
+        def replace(path, value):
+            """Put another project at the same path after reservation."""
+            save(path, value)
+            if value['callsToday']:
+                self.root.rename(self.base / 'previous')
+                self.root.mkdir()
+        with mock.patch.object(jev, '_save', side_effect=replace), \
+             mock.patch.object(jev, 'resolve', return_value='fixture-key'), \
+             mock.patch.object(jev, '_request', side_effect=AssertionError('No API')):
+            self.assertEqual(jev.advise(self.root, QUESTION, CANDIDATES)['state'], 'preferences-changed')
+        self.assertFalse(jev._path(self.root).exists())
+        self.assertEqual(jev._read(original)['callsToday'], 0)
+        self.assertEqual(jev._read(original)['metrics']['calls'], 0)
+
+    def test_changed_jev_state_survives_reservation_check(self):
+        """Do not send or overwrite an opt-out saved during the budget write."""
+        parser = main.build_parser(REPO)
+        jev.execute(parser.parse_args(['jev', 'enable', '--project', str(self.root)]), REPO)
+        save = jev._save
+        def disable(path, value):
+            """Simulate a concurrent preference edit."""
+            save(path, dict(value, mode='off'))
+        with mock.patch.object(jev, '_save', side_effect=disable), \
+             mock.patch.object(jev, 'resolve', return_value='fixture-key'), \
+             mock.patch.object(jev, '_request', side_effect=AssertionError('No API')):
+            self.assertEqual(jev.advise(self.root, QUESTION, CANDIDATES)['state'], 'preferences-changed')
+        self.assertFalse(jev.enabled(self.root))
+
     def test_invalidated_retrieval_settings_do_not_consume_jev_budget(self):
         """Cancel a reserved request if the settings disappear or become invalid."""
         parser = main.build_parser(REPO)

@@ -82,6 +82,24 @@ class ExternalSourcesTests(unittest.TestCase):
         self.execute('remove', 'one')
         self.assertEqual(self.execute('status')['externalSourceKinds'], {})
 
+    def test_reconfirm_multiple_changed_sources_one_at_a_time(self):
+        """Do not read a retyped sibling or let it block another repair."""
+        first, second = self.external / 'model.py', self.external / 'other.py'
+        second.write_text('pass')
+        for name, source in (('one', first), ('two', second)):
+            self.execute('add', str(source), '--name', name)
+        for source in (first, second):
+            source.unlink()
+            source.mkdir()
+            (source / 'child.py').write_text('pass')
+        with mock.patch.object(graft_sources, 'MAX_FILES', 1):
+            self.execute('add', str(first), '--name', 'one')
+            with self.assertRaisesRegex(ValueError, '200 files'):
+                self.execute('add', str(second), '--name', 'two')
+        self.assertEqual(self.execute('status')['externalSourceKinds'], {'one': 'directory', 'two': 'file'})
+        self.execute('add', str(second), '--name', 'two')
+        self.assertEqual(self.execute('status')['externalSourceKinds'], {'one': 'directory', 'two': 'directory'})
+
     def test_old_bindings_require_individual_reselection_without_reading_them(self):
         """Reconfirm a single source without guessing the kind of any other binding."""
         source = self.external / 'model.py'

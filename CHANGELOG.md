@@ -116,7 +116,7 @@
 ## HarnEX v0.40.0-beta
 
 - Protect user instructions, backups and hook settings when another writer changes the same file. Recheck project evidence and active instructions before finalizing a harness.
-- Keep the managed runtime linked to its installation across interruptions. Track dependencies added during Windows upgrades separately from user files.
+- Keep the managed runtime linked to its installation across interruptions. Track Codex dependencies added later on Windows and Linux separately from user files.
 - Keep external file and directory selections distinct. Review older bindings in `harnex graft status` and repeat `harnex graft add` for the sources you still want. Recheck the retrieval skill before sending Jev requests.
 - Preserve observed CLI versions, handle incomplete agent tracking, and honor manual reasoning changes. Correct maintenance command parsing and guard native hook trust against oversized settings.
 - Prevent delayed checkpoint events from reopening closed tasks. Check task contracts and require exact CLI evaluation options.

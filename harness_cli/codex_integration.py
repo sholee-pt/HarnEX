@@ -221,7 +221,15 @@ def _official_install(root, state, previous, mode, profiles, home, *, registry=N
     elif previous:
         old = root / 'codex-relay.json' if previous['schema'] == 2 else Path(previous['directory']).parent.with_suffix('.routing.json')
         profiles = dist._read_json(old).get('profiles')
-    auto_relay.dependency(install=True)
+    reference = dist._storage_path(root / 'runtime.json')
+    if reference.exists():
+        from .footprint import prepare_transport
+        runtime = dist._read_json(reference).get('root')
+        if not isinstance(runtime, str) or not Path(runtime).is_absolute():
+            raise ValueError('Invalid runtime ownership reference; files preserved')
+        prepare_transport(root, Path(runtime))
+    else:
+        auto_relay.dependency(install=True)
     if official_codex.read(root) is None:
         from .presentation import Progress
         from .codex_entry import choose_native_install

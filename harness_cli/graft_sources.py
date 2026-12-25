@@ -48,8 +48,8 @@ def valid_kinds(sources, kinds):
     return kinds
 
 
-def collect(root, sources, *, kinds):
-    """Bound reads; never follow nested links, special files or broad unselected roots."""
+def collect(root, sources, *, kinds, registering=None):
+    """Enforce shared limits while allowing separate repairs of missing or changed selections."""
     files, total, visited, seen = {}, 0, 0, set()
     valid_kinds(valid_sources(sources), kinds)
     for name, location in sources.items():
@@ -57,10 +57,15 @@ def collect(root, sources, *, kinds):
         # of that stored location must not expand what this query can read.
         if name not in kinds:
             continue
-        source = select(root, checked_path(location))
+        location_path = checked_path(location)
+        directory = kinds[name] == 'directory'
+        if registering is not None and name != registering:
+            # Do not let another missing or retyped source prevent this explicit repair.
+            if not (location_path.is_dir() if directory else location_path.is_file()):
+                continue
+        source = select(root, location_path)
         if source != Path(location):
             raise ValueError('The registered external source changed location; select it again.')
-        directory = kinds[name] == 'directory'
         pending = [source]
         while pending:
             path = pending.pop()
