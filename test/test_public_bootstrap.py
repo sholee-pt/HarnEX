@@ -33,7 +33,7 @@ while [ "$#" -gt 0 ]; do
 done
 case "$url" in
   */SHA256SUMS) cp "$TEST_SUMS" "$output" ;;
-  */harness-codex-0.36.4-beta-linux.tar.gz) cp "$TEST_ARCHIVE" "$output" ;;
+  */harness-codex-0.37.0-beta-linux.tar.gz) cp "$TEST_ARCHIVE" "$output" ;;
   *) exit 87 ;;
 esac
 ''')
@@ -44,7 +44,7 @@ esac
 
     def make_archive(self, *, unsafe=False, linked=False):
         with tarfile.open(self.archive, 'w:gz') as archive:
-            name = '../escape' if unsafe else 'harness-codex-0.36.4-beta/install.sh'
+            name = '../escape' if unsafe else 'harness-codex-0.37.0-beta/install.sh'
             data = b'#!/bin/sh\nprintf installed > "$TEST_MARKER"\n'
             info = tarfile.TarInfo(name)
             if linked:
@@ -53,7 +53,7 @@ esac
             else:
                 info.size = len(data)
             archive.addfile(info, None if linked else io.BytesIO(data))
-        self.sums.write_text(hashlib.sha256(self.archive.read_bytes()).hexdigest() + '  harness-codex-0.36.4-beta-linux.tar.gz\n')
+        self.sums.write_text(hashlib.sha256(self.archive.read_bytes()).hexdigest() + '  harness-codex-0.37.0-beta-linux.tar.gz\n')
 
     def invoke(self, *arguments):
         return subprocess.run(['/bin/sh', '-s', '--', *arguments], input=SCRIPT.read_text(),
@@ -97,7 +97,7 @@ esac
 
     def test_checksum_failure_never_executes_payload(self):
         self.make_archive()
-        self.sums.write_text('0' * 64 + '  harness-codex-0.36.4-beta-linux.tar.gz\n')
+        self.sums.write_text('0' * 64 + '  harness-codex-0.37.0-beta-linux.tar.gz\n')
         result = self.invoke()
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('checksum mismatch', result.stderr)
@@ -166,6 +166,7 @@ class SourceInstallerTests(unittest.TestCase):
                     (base / 'data/active.json').write_text('{}')  # Legacy installation selects its existing named environment.
                 fake_conda.write_text('''#!/usr/bin/env bash
 if [[ "$1" == "$HARNESS_TEST_FAIL" ]]; then
+  printf 'harnex: fixture installation failed\\n' >&2
   printf 'dependency failure detail\\n' >&2
   exit 23
 fi
@@ -209,6 +210,7 @@ esac
                     self.assertEqual(result.returncode, 23, result.stdout + result.stderr)
                     self.assertNotIn("Installation complete", result.stdout)
                     self.assertIn("failed (exit 23)", result.stderr)
+                    self.assertEqual(result.stderr.count("harnex: fixture installation failed"), 1)
                     self.assertIn("dependency failure detail", result.stderr)
                     self.assertIn("dependency failure detail", log)
                     if failure != "run":

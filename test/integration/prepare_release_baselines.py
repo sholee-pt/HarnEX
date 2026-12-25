@@ -7,7 +7,7 @@ import tarfile
 
 ROOT = Path(__file__).resolve().parents[2]
 BASELINES = {
-    'v0363': '5d563a91b7f547cd87f9cf942cfbcfdbca937d75',
+    'v0364': '1b3e4ad03cf226e022251826ef5150eb318a1441',
 }
 
 

@@ -86,13 +86,27 @@ def _backup_relative(transaction_id: str, relative: str) -> str:
 
 
 def _write_journal(root: Path, journal: dict) -> None:
-    if journal_path(root).exists():
-        _require_owner(root, journal)
-    elif journal["state"] != "preparing":
+    """Reserve a shared journal exclusively before staging, then update only our own."""
+    path = journal_path(root)
+    payload = json.dumps(journal, indent=2, ensure_ascii=False) + "\n"
+    if journal["state"] == "preparing":
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path = journal_path(root)
+        try:
+            with path.open("xb") as stream:
+                if os.name == "posix":
+                    os.fchmod(stream.fileno(), 0o600)
+                stream.write(payload.encode("utf-8"))
+                stream.flush()
+                os.fsync(stream.fileno())
+        except FileExistsError as exc:
+            raise TransactionError("transaction ownership changed; another journal must not be overwritten") from exc
+        harness_state.sync_directory(path.parent)
+        return
+    if not path.exists():
         raise TransactionError("transaction journal disappeared; preserve staged data for review")
-    harness_state.atomic_write_text(
-        journal_path(root), json.dumps(journal, indent=2, ensure_ascii=False) + "\n"
-    )
+    _require_owner(root, journal)
+    harness_state.atomic_write_text(path, payload)
 
 
 def _digest_path(path: Path) -> str:
@@ -199,7 +213,7 @@ def validate_journal(root: Path, journal: object) -> dict:
     if not isinstance(transaction_id, str) or not TRANSACTION_ID_RE.fullmatch(transaction_id):
         raise TransactionError("transactionId must be 32 lowercase hexadecimal characters")
     state = journal.get("state")
-    if state not in VALID_STATES:
+    if not isinstance(state, str) or state not in VALID_STATES:
         raise TransactionError(f"invalid transaction state: {state!r}")
     operations = journal.get("operations")
     if not isinstance(operations, list) or not operations:
@@ -219,7 +233,7 @@ def validate_journal(root: Path, journal: object) -> dict:
         seen.add(relative)
         operation_paths.append(relative)
         _resolve_inside(root, relative)
-        if action not in {"create", "update"}:
+        if not isinstance(action, str) or action not in {"create", "update"}:
             raise TransactionError(f"invalid transaction action for {relative}: {action!r}")
         had_original = operation.get("hadOriginal")
         if had_original is not (action == "update"):
@@ -263,7 +277,7 @@ def _read_journal(root: Path) -> dict:
         raise TransactionError("no pending Harness transaction was found")
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
         raise TransactionError(f"invalid transaction journal: {exc}") from exc
     return data
 
@@ -284,6 +298,7 @@ def _require_owner(root: Path, journal: dict) -> dict:
 
 
 def ensure_no_pending_transaction(root: Path) -> None:
+    _resolve_inside(root, JOURNAL_RELATIVE)
     status = harness_state.transaction_status(root)
     if status is not None:
         raise TransactionError(
@@ -307,7 +322,7 @@ def _validate_preconditions(
             )
 
     for relative, action in actions.items():
-        if action not in VALID_ACTIONS:
+        if not isinstance(action, str) or action not in VALID_ACTIONS:
             raise TransactionError(f"invalid application action for {relative!r}: {action!r}")
         path = _resolve_inside(root, relative)
         if action == "create":
@@ -467,6 +482,10 @@ def recover_transaction(root: Path, *, expected_id: str | None = None) -> dict:
         else:
             current_hash = _digest_path(target) if target.is_file() else None
         current_mode = harness_state.current_mode(target) if target.is_file() else None
+        # No target can belong to this transaction before the applying journal is durable.
+        if journal["state"] == "prepared" and current_hash != operation["originalSha256"]:
+            conflicts.append(f"{operation['path']}: target changed before application began")
+            continue
         if operation["hadOriginal"]:
             if current_hash is None:
                 conflicts.append(f"{operation['path']}: original target was removed externally")
@@ -474,7 +493,8 @@ def recover_transaction(root: Path, *, expected_id: str | None = None) -> dict:
                 current_hash == operation["originalSha256"]
                 and _mode_matches(target, operation["originalMode"])
             ) and not (
-                current_hash == operation["desiredSha256"]
+                journal["state"] != "prepared"
+                and current_hash == operation["desiredSha256"]
                 and _mode_matches(target, operation["desiredMode"])
             ):
                 conflicts.append(f"{operation['path']}: content changed outside the transaction")

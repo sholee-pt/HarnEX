@@ -236,12 +236,12 @@ def atomic_write_bytes(path: Path, data: bytes, *, mode: int | None = None) -> N
             suffix=".tmp",
             delete=False,
         ) as temporary:
+            temporary_name = temporary.name
             temporary.write(data)
             if mode is not None and os.name != "nt":
                 os.fchmod(temporary.fileno(), mode)
             temporary.flush()
             os.fsync(temporary.fileno())
-            temporary_name = temporary.name
         os.replace(temporary_name, path)
         temporary_name = None
         sync_directory(parent)
@@ -371,7 +371,10 @@ def project_instruction_candidates(root: Path) -> list[str]:
     """Resolve on-disk fallback settings without launching Codex or changing trust."""
     candidates = list(DEFAULT_INSTRUCTION_CANDIDATES)
     root = root.resolve()
-    home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").expanduser()
+    try:
+        home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").expanduser()
+    except RuntimeError as exc:
+        raise StateError("Cannot determine the Codex home for instruction discovery") from exc
     if not home.is_absolute():
         raise StateError("CODEX_HOME must be absolute for instruction discovery")
     project_roots = [root]
@@ -417,14 +420,16 @@ def project_instruction_candidates(root: Path) -> list[str]:
         for fallback in configured:
             validate_managed_path(fallback)
             key = portable_path_key(fallback)
-            if len(key) != 1:
+            if len(key) != 1 or key[0] == ".git":
                 raise StateError(
                     "project_doc_fallback_filenames entries must be root filenames"
                 )
         fallbacks = configured
+    seen_names = {os.path.normcase(value) for value in candidates}
     for fallback in fallbacks:
-        if portable_path_key(fallback) not in {portable_path_key(value) for value in candidates}:
+        if os.path.normcase(fallback) not in seen_names:
             candidates.append(fallback)
+            seen_names.add(os.path.normcase(fallback))
     return candidates
 
 
@@ -437,6 +442,88 @@ def is_instruction_relative(root: Path, relative: object) -> bool:
         return relative in project_instruction_candidates(root)
     except (OSError, StateError):
         return False
+
+
+def marked_instructions(root: Path) -> list[str]:
+    """Find even partial pointers, including ones masked by a higher-priority instruction."""
+    marked = []
+    remaining = 4 * 1024 * 1024
+    for relative in project_instruction_candidates(root):
+        try:
+            (root / relative).lstat()
+        except FileNotFoundError:
+            continue
+        path, present = resolve_lexical_regular_inside(root, relative, label="project instruction")
+        if not present:
+            continue
+        with path.open("rb") as stream:
+            data = stream.read(remaining + 1)
+        remaining -= len(data)
+        if remaining < 0:
+            raise StateError("Root instruction marker check exceeds the 4 MiB inspection limit.")
+        if BEGIN_MARKER.encode() in data or END_MARKER.encode() in data:
+            marked.append(relative)
+    return marked
+
+
+def has_router_content(root: Path, *, excluding=()) -> bool:
+    """Distinguish leftover files from empty scaffolding retained after removal."""
+    pending = [resolve_inside(root, ".agents/skills/project-harness")]
+    inspected = 0
+    while pending:
+        path = pending.pop()
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            continue
+        if not stat.S_ISDIR(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400:
+            if stat.S_ISREG(info.st_mode) and path.relative_to(root).as_posix() in excluding:
+                continue
+            return True
+        for child in path.iterdir():
+            inspected += 1
+            if inspected > 5000:
+                raise StateError("Project router inventory exceeds the inspection limit.")
+            pending.append(child)
+    return False
+
+
+def has_project_boundary(root: Path) -> bool:
+    """Stop ancestor searches at the closest installation, including damaged ones."""
+    for folder, names in ((".harness", ("manifest.json", "context.json", "GUIDE.md", "transaction.json", "transactions", "removals")),
+                          (".agents/skills/harness", (".harness-install.json", "SKILL.md"))):
+        try:
+            (root / folder.split("/")[0]).lstat()
+        except FileNotFoundError:
+            continue
+        directory = resolve_inside(root, folder)
+        for name in names:
+            try:
+                (directory / name).lstat()
+                return True
+            except FileNotFoundError:
+                continue
+        if folder.startswith(".agents") and has_router_content(root):
+            return True
+    return bool(marked_instructions(root))
+
+
+def unowned_artifact_errors(root: Path) -> list[str]:
+    """Explain why a missing manifest cannot be treated as a fresh project."""
+    errors = []
+    try:
+        router = has_router_content(root)
+        if router:
+            errors.append("Project router files exist without .harness/manifest.json. Preserve them and restore the matching installation or review them manually.")
+        marked = marked_instructions(root)
+        for relative in marked:
+            guidance = "Restore the matching files or review them manually."
+            if not router and len(marked) == 1 and relative == active_instruction_relative(root):
+                guidance = "Restore the matching files or preview 'harnex recover-pointer' in the project root."
+            errors.append(f"Harness markers in {relative} have no ownership record. {guidance} Do not strip only the markers.")
+    except (OSError, StateError) as exc:
+        errors.append(f"Cannot verify project ownership: {exc}")
+    return errors
 
 
 def instruction_user_content(content: bytes) -> bytes:
@@ -498,10 +585,10 @@ def extract_managed_block(text: str) -> str:
     if text.count(BEGIN_MARKER) != 1 or text.count(END_MARKER) != 1:
         raise StateError("managed block markers must each occur exactly once")
     start = text.index(BEGIN_MARKER)
-    end = text.index(END_MARKER, start) + len(END_MARKER)
-    if end <= start:
+    end = text.find(END_MARKER, start)
+    if end < 0:
         raise StateError("managed block markers are out of order")
-    return text[start:end]
+    return text[start:end + len(END_MARKER)]
 
 
 def content_for_entry(path: Path, kind: str) -> bytes:
@@ -525,12 +612,12 @@ def owned_content_matches(content: bytes, kind: str, expected: str) -> bool:
 
 
 def load_manifest(root: Path) -> tuple[Path, dict | None]:
-    path = resolve_inside(root, ".harness/manifest.json")
-    if not path.exists():
+    path, present = resolve_lexical_regular_inside(root, ".harness/manifest.json", label="manifest")
+    if not present:
         return path, None
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
         raise StateError(f"invalid manifest: {exc}") from exc
     if not isinstance(data, dict):
         raise StateError("manifest root must be an object")
@@ -538,23 +625,20 @@ def load_manifest(root: Path) -> tuple[Path, dict | None]:
 
 
 def transaction_status(root: Path) -> dict | None:
-    path = root / TRANSACTION_JOURNAL_RELATIVE
-    if not path.exists():
-        transaction_workspace = root / ".harness" / "transactions"
-        if transaction_workspace.exists():
-            return {
-                "state": "orphaned-workspace",
-                "detail": ".harness/transactions exists without a transaction journal",
-            }
-        return None
-    if not path.is_file():
-        return {"state": "invalid", "detail": "transaction journal is not a regular file"}
     try:
+        path, present = resolve_lexical_regular_inside(root, TRANSACTION_JOURNAL_RELATIVE, label="transaction journal")
+        if not present:
+            for name, state in (("removals", "orphaned-removal-workspace"), ("transactions", "orphaned-workspace")):
+                if resolve_inside(root, ".harness/" + name).exists():
+                    return {"state": state, "detail": f".harness/{name} exists without a transaction journal"}
+            return None
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, StateError, UnicodeError, json.JSONDecodeError) as exc:
         return {"state": "invalid", "detail": str(exc)}
     if not isinstance(data, dict):
         return {"state": "invalid", "detail": "transaction journal root is not an object"}
+    if not isinstance(data.get("state"), str):
+        return {"state": "invalid", "detail": "transaction state must be text"}
     return {
         "state": data.get("state", "invalid"),
         "transactionId": data.get("transactionId"),
@@ -639,6 +723,7 @@ def status_report(root: Path) -> dict:
             "runtime": RUNTIME,
             "manifest": "missing",
             "transaction": transaction,
+            "errors": unowned_artifact_errors(root),
             "files": [],
             "counts": {},
         }
@@ -904,7 +989,7 @@ def main() -> int:
         if args.command == "status":
             report = status_report(root)
             print(json.dumps(report, indent=2, ensure_ascii=False))
-            return 2 if has_conflict(report["files"]) or report["transaction"] else 0
+            return 2 if has_conflict(report["files"]) or report["transaction"] or report.get("errors") else 0
         if args.command == "record":
             manifest = record_manifest(root, args.file, args.block_file)
             print(json.dumps({"recorded": len(manifest["managedFiles"])}, indent=2))

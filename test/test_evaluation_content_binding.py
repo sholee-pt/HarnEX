@@ -136,6 +136,17 @@ class EvaluationContentBindingTests(unittest.TestCase):
         self.assertEqual(self.compare(0, original, plan)['evaluationStratumFingerprint'],
                          self.compare(1, updated, plan)['evaluationStratumFingerprint'])
 
+    def test_orphaned_activation_is_not_a_clean_baseline(self):
+        """Do not attribute a comparison to an apparently empty, partially removed harness."""
+        known = self.generate()
+        plan = self.plan(known)
+        (self.plain / 'AGENTS.md').write_text('<!-- harness:begin -->\nUse $project-harness\n<!-- harness:end -->\n')
+        partial = self.snapshot(self.plain, 'baseline')
+        self.assertEqual(self.bundle(partial)['state'], 'unavailable')
+        result = self.compare(0, known, plan, baseline=partial)
+        self.assertIn('baseline-configuration-content-unavailable', result['isolationGaps'])
+        self.assertFalse(self.eligibility([result], plan).attribution_basis_ids)
+
     def test_missing_modified_unreadable_or_oversized_content_is_not_an_empty_bundle(self):
         known = self.generate()
         plan = self.plan(known)

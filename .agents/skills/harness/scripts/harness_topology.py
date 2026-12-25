@@ -128,7 +128,7 @@ def normalize_scope(value: object, label: str) -> tuple[str, bool]:
     scope = require_text(value, label)
     is_prefix = scope.endswith("/**")
     base = scope[:-3] if is_prefix else scope
-    if not base or "\\" in base or "*" in base or "?" in base:
+    if not base or "\\" in base or "*" in base or "?" in base or any(ord(c) < 32 or ord(c) == 127 for c in base):
         raise TopologyError(
             f"{label} must be a literal POSIX-relative path or a directory prefix ending in /**"
         )
@@ -326,7 +326,7 @@ def _validate_boundary(item: object, index: int) -> dict:
     require_string_list(boundary.get("verification"), f"{label}.verification", nonempty=True)
     require_text(boundary.get("failureImpact"), f"{label}.failureImpact")
     persistence = require_object(boundary.get("persistence"), f"{label}.persistence")
-    if persistence.get("kind") not in PERSISTENCE_KINDS:
+    if not isinstance(persistence.get("kind"), str) or persistence["kind"] not in PERSISTENCE_KINDS:
         raise TopologyError(f"{label}.persistence.kind is unsupported")
     require_evidence_shape(persistence.get("evidence"), f"{label}.persistence.evidence")
 
@@ -403,7 +403,7 @@ def _validate_classification(classification: object, boundaries: list[dict]) -> 
             "topology.classification.materialBoundaryCount must equal the post-merge boundary count"
         )
     dependency_shape = value.get("dependencyShape")
-    if dependency_shape not in DEPENDENCY_SHAPES:
+    if not isinstance(dependency_shape, str) or dependency_shape not in DEPENDENCY_SHAPES:
         raise TopologyError("topology.classification.dependencyShape is unsupported")
     recurring = value.get("recurringCoordination")
     if not isinstance(recurring, bool):
@@ -485,7 +485,7 @@ def _validate_scope_refs(
 ) -> None:
     scope = component.get("scope")
     allowed = {"boundary", "cross-boundary"} | ({"project"} if allow_project else set())
-    if scope not in allowed:
+    if not isinstance(scope, str) or scope not in allowed:
         raise TopologyError(f"{label}.scope is unsupported")
     refs = _validate_string_ids(component.get("boundaryRefs", []), f"{label}.boundaryRefs")
     unknown = set(refs) - known_boundaries
@@ -566,6 +566,7 @@ def _validate_components(
             raise TopologyError(f"duplicate agent name: {name}")
         agent_names.add(name)
         _validate_scope_refs(agent, label, known_boundaries, allow_project=False)
+        require_string_list(agent.get("skills", []), f"{label}.skills")
         file_access = require_list(agent.get("fileAccess"), f"{label}.fileAccess")
         if not file_access:
             raise TopologyError(f"{label}.fileAccess must not be empty")
@@ -573,7 +574,7 @@ def _validate_components(
             access_label = f"{label}.fileAccess[{access_index}]"
             access = require_object(access_item, access_label)
             normalize_scope(access.get("scope"), f"{access_label}.scope")
-            if access.get("mode") not in ACCESS_MODES:
+            if not isinstance(access.get("mode"), str) or access["mode"] not in ACCESS_MODES:
                 raise TopologyError(f"{access_label}.mode is unsupported")
             phase = require_id(access.get("phase"), f"{access_label}.phase")
             group = require_id(access.get("concurrencyGroup"), f"{access_label}.concurrencyGroup")
@@ -669,7 +670,7 @@ def _validate_quality_policies(value: object, known_boundaries: set[str]) -> set
             raise TopologyError(f"duplicate quality policy id: {identifier}")
         known.add(identifier)
         name = policy.get("name")
-        if name not in QUALITY_PATTERNS:
+        if not isinstance(name, str) or name not in QUALITY_PATTERNS:
             raise TopologyError(f"{label}.name is unsupported")
         if policy.get("justificationSource") != "repository-evidence":
             raise TopologyError(
@@ -715,7 +716,7 @@ def _validate_capability_policies(value: object) -> set[str]:
             raise TopologyError(f"duplicate capability policy id: {identifier}")
         known.add(identifier)
         mode = policy.get("semanticMode")
-        if mode not in SEMANTIC_MODES:
+        if not isinstance(mode, str) or mode not in SEMANTIC_MODES:
             raise TopologyError(f"{label}.semanticMode is unsupported")
         capabilities = require_string_list(
             policy.get("requiredCapabilities"), f"{label}.requiredCapabilities"
@@ -730,7 +731,7 @@ def _validate_capability_policies(value: object) -> set[str]:
         if len(normalized_capabilities) != len(set(normalized_capabilities)):
             raise TopologyError(f"{label}.requiredCapabilities contains duplicates")
         mapping = policy.get("preferredRuntimeMapping")
-        if mapping not in RUNTIME_MAPPINGS:
+        if not isinstance(mapping, str) or mapping not in RUNTIME_MAPPINGS:
             raise TopologyError(f"{label}.preferredRuntimeMapping is unsupported")
         require_text(policy.get("reason"), f"{label}.reason")
         probe = policy.get("probe")
@@ -743,7 +744,7 @@ def _validate_capability_policies(value: object) -> set[str]:
             require_object(probe, f"{label}.probe")
         if capabilities or mapping == "runtime-native":
             fallback_value = require_object(fallback, f"{label}.fallback")
-            if fallback_value.get("semanticMode") not in SEMANTIC_MODES:
+            if not isinstance(fallback_value.get("semanticMode"), str) or fallback_value["semanticMode"] not in SEMANTIC_MODES:
                 raise TopologyError(f"{label}.fallback.semanticMode is unsupported")
             require_text(fallback_value.get("implementation"), f"{label}.fallback.implementation")
             preserved_items = require_string_list(
@@ -791,7 +792,7 @@ def _validate_routing_policies(
         if set(refs) - known_boundaries:
             raise TopologyError(f"{label}.activeBoundaryRefs references unknown boundaries")
         execution_class = route.get("recommendedExecutionClass")
-        if execution_class not in EXECUTION_CLASSES:
+        if not isinstance(execution_class, str) or execution_class not in EXECUTION_CLASSES:
             raise TopologyError(f"{label}.recommendedExecutionClass is unsupported")
         patterns = set(
             require_string_list(route.get("collaborationPatterns"), f"{label}.collaborationPatterns")
@@ -843,16 +844,10 @@ def _validate_coordination_bindings(
             for component in collection
         )
         policy_witness = any(
-            isinstance(policy, dict)
-            and len(
-                contract_boundary_ids.intersection(
-                    policy.get("activeBoundaryRefs", policy.get("boundaryRefs", []))
-                )
-            )
-            >= 2
-            for collection in (
-                topology.get("routingPolicies", []),
-                topology.get("qualityPatternPolicies", []),
+            len(contract_boundary_ids.intersection(policy[refs])) >= 2
+            for collection, refs in (
+                (topology.get("routingPolicies", []), "activeBoundaryRefs"),
+                (topology.get("qualityPatternPolicies", []), "boundaryRefs"),
             )
             for policy in collection
         )

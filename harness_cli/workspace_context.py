@@ -14,6 +14,7 @@ import shutil
 import signal
 import socket
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -33,6 +34,41 @@ GUIDANCE = ('Use project-relative paths and the current workspace root; old abso
 
 def _digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+
+
+def nearest_project(location):
+    """Stop at the closest HarnEX project, including incomplete installations."""
+    from .project import has_project_boundary
+    for candidate in (location, *location.parents):
+        try:
+            if has_project_boundary(candidate):
+                # A user-wide generator in the account home does not select it as a project.
+                if candidate != location and not (candidate / '.harness/manifest.json').is_file() and candidate == Path.home().resolve():
+                    return location
+                return candidate
+        except (OSError, RuntimeError) as exc:
+            raise ValueError(f'Cannot inspect the HarnEX project boundary at {candidate}.') from exc
+    return location
+
+
+def prepare_existing(location, command, *, selected=False):
+    """Warn about orphaned activation before refreshing any existing launch context."""
+    try:
+        root = location if selected else nearest_project(location)
+        if not checked_path(root / '.harness/manifest.json').exists():
+            from . import presentation as ui
+            from .project import _state_module
+            state = _state_module()
+            if state.has_router_content(root) or state.marked_instructions(root):
+                doctor = ui.command(['harnex', 'doctor', '--project', root])
+                print('HarnEX found project instructions or router files without .harness/manifest.json. '
+                      'Check this project with ' + ui.clean(doctor), file=sys.stderr)
+                return
+        if checked_path(root / PATH).is_file():
+            prepare(root, command)
+    except (OSError, ValueError):
+        # An unreadable project must not redirect the launch probe to its parent.
+        return
 
 
 def read(root):

@@ -72,7 +72,7 @@ class PlatformSelectionTests(unittest.TestCase):
 
     def test_checks_choose_the_latest_complete_release_for_each_platform_without_downloads(self):
         releases = [release_fixture('0.36.0-beta'), release_fixture('0.36.1-beta', ('linux',)),
-                    release_fixture('0.37.0-beta', ('windows',)), {'tag_name': 'preview'}, None]
+                    release_fixture('0.37.0-beta', ('windows',)), {'tag_name': 'preview'}, {'tag_name': 'v0.036.4-beta'}, None]
         draft = release_fixture('9.0.0')
         draft['draft'] = True
         releases.append(draft)

@@ -63,25 +63,37 @@ def summarize(contents, skipped=None):
 
 
 def inspect(root: Path, manifest):
+    """Inventory safe instruction files, including fallback candidates after manifest loss."""
     entries = manifest.get('managedFiles', []) if isinstance(manifest, dict) else []
     names = {'AGENTS.md', 'AGENTS.override.md', '.agents/skills/harness/SKILL.md'}
     contents, skipped, total = {}, [], 0
     instruction = manifest.get('instructionFile') if isinstance(manifest, dict) else None
-    if instruction is not None:
+    if not manifest:
+        try:
+            names.update(harness_state.project_instruction_candidates(root))
+        except (OSError, harness_state.StateError) as error:
+            skipped.append({'path': 'project_doc_fallback_filenames', 'reason': str(error)})
+    elif instruction is not None:
         if harness_state.is_instruction_relative(root, instruction):
             names.add(instruction)
         else:
             skipped.append({'path': instruction, 'reason': 'manifest instructionFile is not a configured root instruction'})
     if isinstance(entries, list):
-        names.update(item['path'] for item in entries if isinstance(item, dict) and isinstance(item.get('path'), str)
-                     and (item['path'].endswith('/SKILL.md') or item['path'].endswith('.toml')))
+        for item in entries:
+            name = item.get('path') if isinstance(item, dict) else None
+            if not isinstance(name, str) or not name.endswith(('/SKILL.md', '.toml')) or name in names:
+                continue
+            if not harness_state.native_entrypoints([name]):
+                skipped.append({'path': name, 'reason': 'not a native project skill or agent entry point'})
+                continue
+            names.add(name)
     for index, name in enumerate(sorted(names)):
         if index >= MAX_FILES:
             skipped.append({'path': name, 'reason': 'inventory-file-budget'})
             continue
         try:
-            path = harness_state.resolve_inside(root, name)
-            if not path.exists():
+            path, present = harness_state.resolve_lexical_regular_inside(root, name, label='instruction inventory')
+            if not present:
                 continue
             limit = min(MAX_FILE_BYTES, MAX_TOTAL_BYTES - total)
             if path.stat().st_size > limit:

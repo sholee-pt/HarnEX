@@ -606,9 +606,8 @@ async def run(binary, args, env, policy):
                     return code
         else:
             root = project_root(selected['root'])
-        from .workspace_context import PATH as context_path, prepare
-        if (root / context_path).is_file():
-            prepare(root, [str(binary)])
+        from .workspace_context import prepare_existing
+        prepare_existing(root, [str(binary)], selected=True)
         # A new native launch reads the target instructions and permission policy.
         # Never carry the source conversation's flags, input or sandbox overrides.
         args = ['-c', 'check_for_update_on_startup=false', '--cd', str(root)]

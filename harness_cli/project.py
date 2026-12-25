@@ -29,6 +29,7 @@ def register_project_commands(subparsers) -> None:
         "resume": "Resume a Codex conversation with the current project harness.",
         "start": "Deprecated alias for new.",
         "doctor": "Check project files and activation contracts without launching Codex.",
+        "recover-pointer": "Preview an unowned project activation block and back it up before explicit removal.",
         "status": "Show whether a generator and project harness already exist.",
         "remove": "Preview or remove only unchanged HarnEX-owned project files.",
         "reset": "Preview or remove the generated harness, then configure it afresh.",
@@ -96,6 +97,9 @@ def register_project_commands(subparsers) -> None:
             parser.add_argument('--cleanup-empty-dirs', action='store_true', help='After owned file removal, remove only empty component directories; never global Codex settings. Otherwise ask in a terminal.')
             parser.add_argument("--include-generator", action="store_true", help="Also remove unchanged files owned by the generator installer.")
             parser.add_argument("--recover", action="store_true", help="Preview or recover an interrupted CLI removal instead of starting a new removal.")
+        if command == "recover-pointer":
+            parser.add_argument("--confirm", metavar="DIGEST", help="Apply only the reviewed preview, preserving an external backup.")
+            parser.add_argument("--backup-dir", type=Path, help="External backup directory (default: ~/.harnex-recovery).")
 
     # argparse keeps these parsers for one-release compatibility, but not in public help.
     subparsers._choices_actions[:] = [action for action in subparsers._choices_actions
@@ -163,6 +167,8 @@ def preflight_project_command(args, *, source_root: Path) -> None:
     root = project_target(args.project, error_type=ProjectError) if args.command == 'init' else _project_path(args.project, installer)
     if args.command not in {"remove", "status", "doctor"}:
         _assert_no_transaction(root, installer)
+    if args.command in {"init", "configure", "reset"} and root.is_dir():
+        _check_missing_manifest(root)
     if args.command == "remove" and args.recover and args.include_generator:
         raise ProjectError("--recover restores the recorded operation; it cannot be combined with --include-generator.")
     if args.command in {"init", "configure", "reset"}:
@@ -307,6 +313,8 @@ def _check_existing(source_root: Path, root: Path, *, required: bool = False) ->
     _assert_no_transaction(root, load_installer(source_root))
     manifest = root / ".harness/manifest.json"
     if not manifest.exists() and not manifest.is_symlink() and not required:
+        if root.is_dir():
+            _check_missing_manifest(root)
         return False
     status, report = _report(source_root, root)
     if status == 0 and report["valid"]:
@@ -325,18 +333,31 @@ def _check_existing(source_root: Path, root: Path, *, required: bool = False) ->
     )
 
 
-def _has_router_content(router: Path, installer) -> bool:
-    # Removal retains directories it cannot prove it owns. Empty scaffolds,
-    # including nested reference directories, are not unowned artifacts.
-    pending = [router]
-    while pending:
-        current = installer.checked_path(pending.pop())
-        if not os.path.lexists(current):
-            continue
-        if not current.is_dir():
-            return True
-        pending.extend(current.iterdir())
-    return False
+def _state_module():
+    """Use the running CLI's bundled ownership checks, never project-supplied code."""
+    import importlib
+    scripts = Path(__file__).resolve().parents[1] / ".agents/skills/harness/scripts"
+    sys.path.insert(0, str(scripts))
+    try:
+        module = importlib.import_module("harness_state")
+        if Path(module.__file__).resolve().parent != scripts:
+            raise ProjectError("Another HarnEX helper version is loaded. Start a fresh command.")
+        return module
+    finally:
+        sys.path.remove(str(scripts))
+
+
+def has_project_boundary(root: Path) -> bool:
+    """Find the nearest project even when its manifest has gone missing."""
+    return _state_module().has_project_boundary(root)
+
+
+def _check_missing_manifest(root: Path) -> None:
+    """Stop before installation or model work when ownership cannot be established."""
+    if not os.path.lexists(root / ".harness/manifest.json"):
+        errors = _state_module().unowned_artifact_errors(root)
+        if errors:
+            raise ProjectError("Missing .harness/manifest.json. " + " ".join(errors) + " Inspect with " + ui.command(["harnex", "doctor", "--project", root]))
 
 
 def _generator_status(source_root: Path, root: Path, installer) -> dict:
@@ -388,11 +409,10 @@ def project_status(source_root: Path, root: Path, installer) -> dict:
             result["state"] = "invalid"
         result["errors"].extend(report.get("errors", []))
     else:
-        # A leftover router without a manifest is not an owned installation.
-        router = installer.checked_path(root / ".agents/skills/project-harness")
-        if _has_router_content(router, installer):
+        errors = _state_module().unowned_artifact_errors(root)
+        if errors:
             result["state"] = "unowned-artifacts"
-            result["errors"].append("Project router files exist without a manifest; their ownership is not established.")
+            result["errors"].extend(errors)
         elif result["generator"] in {"installed", "source-checkout"}:
             result["state"] = "generator-only"
     if result["generator"] == "invalid-or-unowned":
@@ -564,7 +584,8 @@ def _finish_configuration(source_root: Path, root: Path, command: list[str], goa
             outcome.show_resume(root)
         state = project_status(source_root, root, load_installer(source_root))
         ui.report(state, title='Configuration incomplete', error=True)
-        print('A complete project harness was not created. Continue with ' + ui.command(['harnex', 'config', '--project', root]) + '.', file=sys.stderr)
+        next_command = 'config' if state["state"] == 'generator-only' else 'doctor'
+        print('A complete project harness was not created. Continue with ' + ui.command(['harnex', next_command, '--project', root]) + '.', file=sys.stderr)
         return 1
     with ui.Progress('[3/3] Validate project harness files', compact=True) as progress:
         status, report = _report(source_root, root)
@@ -612,6 +633,11 @@ def run_project_command(args: argparse.Namespace, *, source_root: Path) -> int:
         from .paths import project_target
         root = project_target(args.project, error_type=ProjectError) if args.command == 'init' else _project_path(args.project, installer)
         source = source_root / ".agents/skills/harness"
+        if args.command == "recover-pointer":
+            from .lifecycle import recover_pointer
+            report = recover_pointer(root, source_root=source_root, confirm=args.confirm, dry_run=args.confirm is None, backup_dir=args.backup_dir)
+            ui.report(report, title="Project instruction recovery")
+            return 0
         if args.command == "status":
             report = project_status(source_root, root, installer)
             from .codex_integration import status as integration_status
@@ -724,6 +750,8 @@ def run_project_command(args: argparse.Namespace, *, source_root: Path) -> int:
                 return 1 if report.get("recoveryRequired") else 0
             # Validate every deterministic prerequisite before resetting owned artifacts.
             plan = lifecycle.remove_project(root, source_root=source_root, dry_run=True)
+            if plan.get("resetConflict"):
+                raise ProjectError(plan["resetConflict"])
             installation = installer.install(root, source=source, dry_run=True)
             if dry_run:
                 ui.report({"operation": "reset", "dryRun": True, "removal": plan,
@@ -733,11 +761,12 @@ def run_project_command(args: argparse.Namespace, *, source_root: Path) -> int:
             command = _interactive_codex(args.codex_binary)
             _validate_prompt_transport(root, _configuration_prompt(args._goal_text), command, native_argv=args.interactive)
             installer.install(root, source=source)
-            report = lifecycle.remove_project(root, source_root=source_root, dry_run=False)
+            report = lifecycle.remove_project(root, source_root=source_root, dry_run=False, expected_plan=plan["planDigest"])
             ui.report(report, title='Previous project harness removal')
             if report.get("recoveryRequired"):
                 raise ProjectError("Removal committed but cleanup remains pending. Run " + ui.command(['harnex', 'remove', '--project', root, '--recover']) + ", then add --yes; run " + ui.command(['harnex', 'config', '--project', root]) + " after recovery.")
             _assert_no_transaction(root, installer)
+            _check_missing_manifest(root)
             print("Previous generated harness removed. Starting fresh configuration; if Codex stops early, use " + ui.command(['harnex', 'config', '--project', root]) + " to continue.")
             return _finish_configuration(source_root, root, command, args._goal_text, args=args)
         raise ProjectError(f"Unknown project command: {args.command}")

@@ -52,8 +52,8 @@ def project_root(value, *, error_type=ValueError) -> Path:
 
 
 def project_target(value, *, error_type=ValueError) -> Path:
-    """Resolve an init target, allowing absent directories but not dangling aliases."""
-    path = Path(os.path.abspath(os.path.expanduser(os.fspath(value))))
+    """Resolve aliases before parent components, allowing absent directories but not dangling aliases."""
+    path = Path(value).expanduser().absolute()
     if any(part.rstrip(' .').casefold() == '.git' for part in path.parts):
         raise error_type('Project must not be inside Git metadata')
     for ancestor in (path, *path.parents):

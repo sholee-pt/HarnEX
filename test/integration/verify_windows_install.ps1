@@ -65,6 +65,8 @@ try {
     if ($LASTEXITCODE -ne 0 -or ($version -join [Environment]::NewLine).Trim() -cne $expectedVersion) { throw 'Installed Windows command version failed.' }
     & $command --help
     if ($LASTEXITCODE -ne 0) { throw 'Installed Windows command help failed.' }
+    $recoveryHelp = & $command recover-pointer --help
+    if ($LASTEXITCODE -ne 0 -or ($recoveryHelp -join ' ') -notmatch '--confirm DIGEST') { throw 'Installed recovery command help failed.' }
     if (($originalLabels -join '|') -cne (@($env:CONDA_PREFIX, $env:CONDA_DEFAULT_ENV, $env:CONDA_ENVS_PATH) -join '|')) {
         throw 'Installer modified caller Conda environment.'
     }

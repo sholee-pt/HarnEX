@@ -56,6 +56,15 @@ class LocalControls(unittest.IsolatedAsyncioTestCase):
             await self.controls.intercept(self.request('/harnex/remove'))
         self.call.assert_not_called()
 
+    async def test_unconfirmed_conversation_path_never_selects_process_directory(self):
+        """Reject empty and relative native metadata before starting local commands."""
+        self.controls.cli = mock.AsyncMock()
+        for reply in (None, {'thread': 'unknown'}, {'thread': {'cwd': ''}}, {'thread': {'cwd': '.'}}, {'thread': {'cwd': '..'}}):
+            with self.subTest(reply=reply), self.assertRaisesRegex(ValueError, 'no project was selected'):
+                self.call.return_value = reply
+                await self.controls.intercept(self.request('/harnex/remove'))
+        self.controls.cli.assert_not_called()
+
     async def test_native_choice_only_accepts_a_listed_answer(self):
         task = asyncio.create_task(self.controls.choose('thread', 'turn', 'Select', [('Back', 'Return')]))
         await asyncio.sleep(0)
@@ -86,6 +95,18 @@ class LocalControls(unittest.IsolatedAsyncioTestCase):
         self.assertIn('Small test project', value['params']['input'][0]['text'])
         self.assertEqual(self.controls.cli.call_args.args[1], ['init', '--install-only'])
 
+    async def test_orphan_pointer_stops_native_setup_before_generator_or_model(self):
+        """Keep incomplete projects out of the model submission path."""
+        self.controls.cli = mock.AsyncMock()
+        (self.root / 'AGENTS.md').write_text('<!-- harness:begin -->', encoding='utf-8')
+        for command in ('init', 'config'):
+            request = self.request('/harnex/' + command + ' --goal "Review this project"')
+            with self.assertRaisesRegex(ValueError, 'recover-pointer'):
+                await self.controls.intercept(request)
+        self.controls.cli.assert_not_called()
+        self.assertFalse(self.controls.configuring)
+        self.assertTrue(all(item.args[0] == 'thread/read' for item in self.call.call_args_list))
+
     async def test_configuration_completion_stays_on_original_turn(self):
         self.controls.configuring['thread'] = (self.root, 'config', None)
         (self.root / '.harness').mkdir()
@@ -97,6 +118,20 @@ class LocalControls(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(item['params']['turnId'] == 'real-turn' for item in self.sent))
         self.assertFalse(self.controls.busy)
         self.assertEqual(self.controls.cli.call_args.args[1], ['_complete-config', '--codex-binary', 'codex'])
+
+    async def test_failed_diagnosis_does_not_cancel_pending_configuration(self):
+        """Complete validation after a diagnostic has reported a missing manifest."""
+        self.controls.configuring['thread'] = (self.root, 'config', None)
+        self.controls.cli = mock.AsyncMock(side_effect=[ValueError('missing .harness/manifest.json'), 'configured'])
+        self.assertTrue(await self.controls.intercept(self.request('/harnex/doctor')))
+        await asyncio.gather(*list(self.controls.tasks.values()))
+        self.assertEqual(self.sent[-1]['params']['turn']['status'], 'failed')
+        (self.root / '.harness').mkdir()
+        (self.root / '.harness/manifest.json').write_text('{}')
+        await self.controls.observe({'method': 'turn/completed', 'params': {'threadId': 'thread', 'turn': {'id': 'answer', 'status': 'completed'}}})
+        await asyncio.gather(*list(self.controls.completions.values()))
+        self.assertEqual(self.controls.cli.call_args.args[1], ['_complete-config', '--codex-binary', 'codex'])
+        self.assertNotIn('thread', self.controls.configuring)
 
     async def test_clarification_waits_for_generation_without_repeated_validation(self):
         self.controls.configuring['thread'] = (self.root, 'init', None)
@@ -291,6 +326,7 @@ class LocalControls(unittest.IsolatedAsyncioTestCase):
         self.controls.choose = mock.AsyncMock(return_value='Back')
         result = await self.controls.execute('thread', 'turn', self.root, 'remove', [])
         self.assertIn('cancelled', result)
+        self.assertIn(str(self.root), self.controls.choose.call_args.args[2])
         self.assertEqual(self.controls.cli.call_count, 1)
         self.assertIn('--dry-run', self.controls.cli.call_args.args[1])
 
@@ -340,6 +376,19 @@ class LocalControls(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result['configuration'], (self.root, 'config', []))
         self.assertEqual((self.root / '.harness/manifest.json').read_text(), '{}')
 
+    async def test_config_without_manifest_never_requests_init_defaults(self):
+        """Keep config semantics for a local repair and after a project switch."""
+        self.controls.choose = mock.AsyncMock(side_effect=['Current project', 'Use existing project evidence', 'Confirm'])
+        result = await self.controls.execute('thread', 'turn', self.root, 'config', [])
+        self.assertEqual(result['configuration'], (self.root, 'config', []))
+        target = self.root / 'other project'
+        target.mkdir()
+        self.controls.choose = mock.AsyncMock(side_effect=['Another directory', 'Use existing project evidence', 'Confirm'])
+        self.controls.enter = mock.AsyncMock(return_value=str(target))
+        await self.controls.execute('thread', 'turn', self.root, 'config', [])
+        self.assertEqual(self.relay.after_exit['command'], 'config')
+        self.assertEqual(self.relay.after_exit['root'], str(target))
+
     async def test_markdown_brief_is_relative_to_target_and_contents_not_in_command(self):
         target = self.root / 'target'
         target.mkdir()
@@ -370,6 +419,28 @@ class LocalControls(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(await self.controls.intercept(message))
         self.assertEqual(message['params']['cwd'], str(nested))
         self.assertEqual(self.controls.cli.call_args.args[0], nested)
+
+    async def test_nested_incomplete_project_keeps_controls_off_parent(self):
+        """Follow the closest generator or orphaned pointer for diagnostics and removal previews."""
+        (self.root / '.harness').mkdir()
+        (self.root / '.harness/manifest.json').write_text('{}')
+        nested = self.root / 'nested'
+        location = nested / 'src'
+        location.mkdir(parents=True)
+        self.call.return_value = {'thread': {'cwd': str(location)}}
+        self.assertEqual(await self.controls.root({'threadId': 'thread'}), self.root)
+        self.controls.cli = mock.AsyncMock(return_value='{"actions":[]}')
+        for name, content in (('.agents/skills/harness/.harness-install.json', '{}'),
+                              ('AGENTS.md', '<!-- harness:begin -->\nUse $project-harness\n<!-- harness:end -->\n')):
+            with self.subTest(name=name):
+                path = nested / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(content)
+                for action in ('doctor', 'remove'):
+                    self.assertTrue(await self.controls.intercept(self.request('/harnex/' + action)))
+                    await asyncio.gather(*list(self.controls.tasks.values()))
+                    self.assertEqual(self.controls.cli.call_args.args[0], nested)
+                path.unlink()
 
     async def test_private_login_is_queued_without_chat_secret_or_cli_execution(self):
         self.controls.choose = mock.AsyncMock(side_effect=['Settings', 'Jev', 'Login'])

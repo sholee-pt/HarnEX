@@ -291,14 +291,18 @@ def execute(args, source_root):
     elif action == 'disable':
         with _settings_lock(folder):
             settings = _settings_or_new(state_path)
-            remove_skill = (settings.get('skillOwned', True) and skill.is_file()
-                            and hashlib.sha256(skill.read_bytes()).hexdigest() in (settings['skillHash'], SKILL_HASH))
+            original = skill.stat() if settings.get('skillOwned', True) and skill.is_file() else None
+            before = skill.read_bytes() if original is not None else None
+            remove_skill = before is not None and hashlib.sha256(before).hexdigest() in (settings['skillHash'], SKILL_HASH)
             if settings['enabled'] or not settings.get('disabledByUser'):
                 settings['revision'] = uuid.uuid4().hex
             settings['enabled'] = False
             settings['disabledByUser'] = True
             _save(state_path, settings)
-            if remove_skill:
+            # The host-local settings lock cannot exclude edits on another mount.
+            current = skill.stat() if remove_skill and checked_path(skill).is_file() else None
+            if (current is not None and os.path.samestat(current, original) and current.st_mtime_ns == original.st_mtime_ns
+                    and current.st_size == original.st_size and skill.read_bytes() == before):
                 skill.unlink()
                 settings['skillOwned'] = False
                 _save(state_path, settings)

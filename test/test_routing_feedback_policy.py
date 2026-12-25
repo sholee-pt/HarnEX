@@ -36,6 +36,27 @@ class RoutingFeedbackPolicyTests(unittest.TestCase):
                 candidate[0].update(update)
                 self.assertNotEqual(routing_feedback.catalog_context(original), routing_feedback.catalog_context(candidate))
 
+    def test_new_child_boundary_prevents_cached_parent_advice_and_observations(self):
+        """Drop a pending parent observation if the turn starts a nested project."""
+        child = self.root / 'child'
+        child.mkdir()
+        with mock.patch.dict(os.environ, {'HARNESS_STATE_HOME': str(self.store)}):
+            self.manager.configure(True)
+            observer = routing_feedback.Observer(ROOT, self.root, 'dynamic-runtime')
+            policy = auto_relay.Policy(mode='auto', observer=observer)
+            policy.model_list(catalog())
+            policy.response({'result': {'thread': {'id': 'thread', 'cwd': str(child)}, 'modelProvider': 'fixture',
+                                       'model': 'gpt-5.6-sol', 'reasoningEffort': 'medium'}}, 'thread/start', {})
+            params = {'threadId': 'thread', 'input': [{'type': 'text', 'text': 'Implement a function.'}]}
+            policy.request('turn/start', params)
+            policy.response({'result': {'turn': {'id': 'turn'}}}, 'turn/start', params)
+            self.assertEqual(observer.active['thread']['manager'].root, self.root.resolve())
+            (child / 'AGENTS.md').write_text('<!-- harness:begin -->\nUse $project-harness\n<!-- harness:end -->\n')
+            policy.response({'method': 'turn/completed', 'params': {'threadId': 'thread', 'turn': {'id': 'turn', 'status': 'completed'}}}, None, {})
+            self.assertEqual(self.manager.status()['samples'], 0)
+            self.assertIsNone(observer.manager('thread'))
+            self.assertIs(policy.observer, observer)
+
     def test_observed_alternative_effort_requires_quality_and_respects_profiles(self):
         with mock.patch.dict(os.environ, {'HARNESS_STATE_HOME': str(self.store)}):
             self.manager.configure(True)

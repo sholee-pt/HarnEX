@@ -175,7 +175,7 @@ async def configure(controls, thread, turn, root, command):
                     continue
                 if choice == 'Status':
                     return await controls.cli(target, ['status'])
-            selected_command = 'config' if existing else 'init'
+            selected_command = 'config' if existing else command
             stage = 'brief'
         if stage == 'brief':
             saved = briefs.get(str(target))
@@ -306,6 +306,8 @@ async def switch(controls, thread, turn, root, arguments):
         paths = {}
         for item in result.get('data', []):
             try:
+                if not Path(item['cwd']).is_absolute():
+                    continue
                 location = project_root(item['cwd'])
             except (OSError, ValueError, KeyError, TypeError):
                 continue
@@ -344,9 +346,7 @@ async def switch(controls, thread, turn, root, arguments):
             continue
         if not await controls.queue(thread, turn, {'action': 'switch', 'root': str(target), 'resume': choice == 'Resume picker'}):
             return 'Existing reservation retained.\n' + controls.queued_action()
-        configured = (target / '.harness/manifest.json').is_file()
         return ('Project switch queued. Finish any active agents or background work, then use /quit. '
                 'Codex will open the selected project in this terminal; this conversation remains saved. '
-                'No transcript or permission overrides are copied.\n' +
-                ('The target harness will be loaded by its native conversation.' if configured else
-                 'No target harness is confirmed. In the new conversation, use /harnex/init to generate one, or continue with ordinary Codex.'))
+                'No transcript or permission overrides are copied.\n'
+                'Use /harnex/status in the target conversation to check the project before configuration. Native loading is unverified.')

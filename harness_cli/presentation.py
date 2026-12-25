@@ -111,6 +111,13 @@ def report(value: dict, *, title='HarnEX', error=False) -> None:
     if state is None:
         state = 'valid' if value.get('valid') is True else 'needs attention' if value.get('valid') is False else value.get('mode', 'complete')
     print(f'{title}: {clean(state)}', file=stream)
+    if value.get('instructionFile') and 'block' in value:
+        print('  Review the entire block to remove from ' + clean(value['instructionFile']) + ' in ' + clean(value['project']), file=stream)
+        for line in value['block'].split('\n'):
+            print('    | ' + clean(line.removesuffix('\r')), file=stream)
+        print('  Backup directory: ' + clean(value['backupDirectory']), file=stream)
+    if state == 'pointer-detached':
+        print('  Original file backup: ' + clean(value['backup']), file=stream)
     integration = value.get('codexIntegration')
     if isinstance(integration, dict):
         print('Codex integration: ' + clean(integration.get('state', 'unknown')), file=stream)

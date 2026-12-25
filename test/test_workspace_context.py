@@ -87,6 +87,69 @@ class WorkspaceContextTests(unittest.TestCase):
         self.assertEqual(json.loads(output.getvalue())['sandbox'], 'not-tested')
         self.assertFalse((self.root / '.harness').exists())
 
+    def test_user_level_generator_does_not_redirect_unconfigured_children(self):
+        """Keep new projects local even when the account has a user-wide generator."""
+        receipt = self.base / '.agents/skills/harness/.harness-install.json'
+        receipt.parent.mkdir(parents=True)
+        receipt.write_text('{}')
+        with mock.patch.object(Path, 'home', return_value=self.base):
+            self.assertEqual(context.nearest_project(self.root), self.root)
+            self.assertEqual(context.nearest_project(self.base), self.base)
+
+    def test_launch_does_not_refresh_parent_across_incomplete_or_unreadable_project(self):
+        """Keep context updates on the nearest safe project when launched from its child."""
+        (self.root / '.harness').mkdir()
+        (self.root / context.PATH).write_text('{}')
+        nested = self.root / 'nested'
+        child = nested / 'src'
+        child.mkdir(parents=True)
+        with mock.patch.object(context, 'prepare') as prepare, contextlib.redirect_stderr(io.StringIO()) as output:
+            context.prepare_existing(child, ['codex'])
+            prepare.assert_called_once_with(self.root, ['codex'])
+            self.assertEqual(output.getvalue(), '')
+            prepare.reset_mock()
+            context.prepare_existing(child, ['codex'], selected=True)
+            prepare.assert_not_called()
+            with mock.patch.dict(os.environ, {}, clear=True), mock.patch.object(Path, 'home', side_effect=RuntimeError('no home')):
+                context.prepare_existing(child, ['codex'])
+                prepare.assert_not_called()
+            (nested / 'AGENTS.md').write_text('<!-- harness:begin -->\nUse $project-harness\n<!-- harness:end -->\n')
+            context.prepare_existing(child, ['codex'])
+            prepare.assert_not_called()
+            self.assertIn('.harness/manifest.json', output.getvalue())
+            self.assertIn(str(nested), output.getvalue())
+            self.assertFalse((nested / '.harness').exists())
+            with mock.patch.object(project, 'has_project_boundary', side_effect=PermissionError('cannot read')):
+                context.prepare_existing(child, ['codex'])
+                prepare.assert_not_called()
+                with self.assertRaisesRegex(ValueError, 'Cannot inspect'):
+                    context.nearest_project(child)
+
+    def test_launch_warns_only_for_orphaned_activation_and_preserves_context(self):
+        """Print a shell-safe diagnostic for orphaned routers without starting probes."""
+        from harness_cli import presentation
+        root = self.root / "student's workspace"
+        root.mkdir()
+        with mock.patch.object(context, 'prepare') as prepare, contextlib.redirect_stderr(io.StringIO()) as output:
+            context.prepare_existing(root, ['codex'])
+            receipt = root / '.agents/skills/harness/.harness-install.json'
+            receipt.parent.mkdir(parents=True)
+            receipt.write_text('{}')
+            context.prepare_existing(root, ['codex'])
+            self.assertEqual(output.getvalue(), '')
+            router = root / '.agents/skills/project-harness/SKILL.md'
+            router.parent.mkdir(parents=True)
+            router.write_text('project instructions')
+            (root / '.harness').mkdir()
+            (root / context.PATH).write_text('{}')
+            context.prepare_existing(root, ['codex'])
+            self.assertIn(presentation.command(['harnex', 'doctor', '--project', root]), output.getvalue())
+            prepare.assert_not_called()
+            (root / '.harness/manifest.json').write_text('{}')
+            context.prepare_existing(root, ['codex'])
+            prepare.assert_called_once_with(root, ['codex'])
+            self.assertEqual(output.getvalue().count('.harness/manifest.json'), 1)
+
     def test_legacy_prefix_registration_and_owned_context_removal(self):
         from harness_cli import lifecycle
         from test_harness_tools import harness_apply, minimal_plan

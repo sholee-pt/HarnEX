@@ -38,8 +38,8 @@ class ProjectInstallTests(unittest.TestCase):
         baseline = permissions.copy_source(REPO_ROOT, self.base / "previous source")
         metadata = baseline / permissions.SKILL / "scripts/harness_metadata.py"
         current = permissions.version(REPO_ROOT)
-        self.assertNotEqual(current, "0.36.3-beta")
-        metadata.write_text(metadata.read_text(encoding="utf-8").replace(current, "0.36.3-beta"), encoding="utf-8")
+        self.assertNotEqual(current, "0.36.4-beta")
+        metadata.write_text(metadata.read_text(encoding="utf-8").replace(current, "0.36.4-beta"), encoding="utf-8")
         for candidate, expected in ((REPO_ROOT, "skipped"), (baseline, "failed")):
             with self.subTest(candidate=candidate):
                 output = self.base / "permission report.json"
@@ -144,6 +144,24 @@ class ProjectInstallTests(unittest.TestCase):
         except OSError as exc:
             self.skipTest(f"symlink creation is unavailable: {exc}")
 
+    @unittest.skipUnless(os.name == "posix", "POSIX path resolution follows aliases before parent components")
+    def test_project_preview_and_creation_follow_alias_before_parent(self):
+        """Keep init and dry-run on the same physical project as subsequent commands."""
+        physical = self.base / "mounted"
+        nested = physical / "nested"
+        nested.mkdir(parents=True)
+        alias = self.base / "alias"
+        self.link(nested, alias, directory=True)
+        selected = alias / ".." / "project"
+        preview = installer.install(selected, source=self.source, dry_run=True)
+        self.assertEqual(Path(preview["destination"]), physical.resolve() / "project/.agents/skills/harness")
+        self.assertFalse((physical / "project").exists())
+        created = installer.install(selected, source=self.source, create_root=True)
+        self.assertEqual(created["destination"], preview["destination"])
+        self.assertTrue((physical / "project/.agents/skills/harness/SKILL.md").is_file())
+        self.assertFalse(self.target.exists())
+        self.assertEqual(installer.install(selected, source=self.source)["writes"], 0)
+
     def test_dry_run_install_and_repeated_install_preserve_bytes_and_mtimes(self):
         (self.root / "README.md").write_text("user project")
         before = state(self.root)
@@ -178,7 +196,7 @@ class ProjectInstallTests(unittest.TestCase):
         root.mkdir(parents=True)
         (root / "sentinel").write_text("keep metadata")
         before = state(self.root)
-        for selected in (root, root.parent):
+        for selected in (root, root.parent, root.parent / ".."):
             for dry_run in (True, False):
                 with self.assertRaisesRegex(installer.InstallError, "Git metadata"):
                     installer.install(selected, source=self.source, dry_run=dry_run)

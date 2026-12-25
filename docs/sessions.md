@@ -37,12 +37,73 @@ folder and completed setup files for retry.
 
 Repeated `init` also checks the installed project generator's ownership. Invalid or modified generator files stop setup before preferences, hook trust or integration changes. Inspect `harnex status` and preserve those files while resolving the reported conflict; rerunning init does not authorize overwriting them. `doctor` reports generator and Codex integration failures both in its exit status and its JSON `valid` field.
 
+## Missing manifest and leftover instructions
+
+Start in the intended directory on the correct host. Check the actual mount or
+worktree before changing files. A copy that omits hidden directories can keep
+`AGENTS.md` while losing the generated skills, agents and ownership records.
+The generator receipt covers only `.agents/skills/harness/`. Hook registration
+is separate from the project files.
+
+```bash
+harnex status --project /path/to/project
+harnex doctor --project /path/to/project
+```
+
+- `generator-only` means the generator is installed and no project pointer or
+  router conflict was detected. Use `harnex config` to complete setup.
+- `unowned-artifacts` means HarnEX cannot establish ownership. A leftover marker
+  in any configured root instruction file, including one hidden by an override,
+  or files in the project router can cause this when the manifest is missing.
+  Setup stops before requesting model work. Resolve any pending transaction first.
+- If available, restore a consistent backup of the project instructions, manifest
+  and generated files from the same revision. Preserve local edits and rerun
+  diagnostics. Never recreate ownership by recording new hashes.
+
+If the project must be rebuilt, **v0.37.0-beta source** provides a terminal-only
+preview for one active root instruction file with a recognizable HarnEX block.
+It requires an absent manifest, no remaining project router files and no pending
+transaction. Run the following from the project root.
+
+```bash
+harnex recover-pointer
+```
+
+Read the entire proposed block, including any project-specific text between the
+markers. Stop if it contains instructions you need to keep. Removing only the
+two marker lines leaves stale activation instructions. Duplicate or incomplete
+markers, a masked block, a changed activation template, links or remaining router
+files require manual review. Inspect any remaining agents and skills separately.
+
+To proceed, use the exact command printed by the preview with `--confirm DIGEST`.
+The confirmation is bound to the project, instruction file and backup directory.
+The command verifies a complete external backup before detaching the reviewed
+block. Other bytes are preserved. The default directory is `~/.harnex-recovery`.
+Use `--backup-dir /private/path` outside the project when needed, including when
+the project itself is your home directory. Keep the backup private and retain it
+until recovery has been verified.
+
+Detaching the block does not recover missing files. Review the remaining
+instructions and generate a new harness, then check the result.
+
+```bash
+harnex init
+harnex status
+harnex doctor
+```
+
+Start a fresh Codex CLI conversation in that directory to check native discovery.
+File validation alone cannot establish that a particular conversation loaded
+the components or that hooks ran.
+
 ## Shared mounts and server changes
 
 Generated procedures use project-relative references. `.harness/context.json`
 records up to 16 observed root paths and host-specific sandbox checks separately
 from the manifest. Configuration records it; the registered Linux `codex` entry point
 refreshes existing context on interactive launch, including from a subdirectory.
+If it finds leftover instructions or router files without a manifest, it warns
+and leaves the context alone. The conversation can still open.
 Raw official Codex outside the registered entry point does not run this check.
 No extra model call or bootstrap user turn is added.
 

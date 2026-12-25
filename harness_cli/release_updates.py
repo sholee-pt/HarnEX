@@ -16,6 +16,7 @@ import urllib.request
 import zipfile
 
 from . import distribution as dist
+from .versions import NUMBER
 
 REPOSITORY = 'sholee-pt/HarnEX'
 
@@ -134,7 +135,7 @@ def latest_harness(*, timeout=5, target=None):
     else:
         raise ValueError('HarnEX release discovery exceeded its page bound; no complete update check was possible')
     candidates = [item for item in releases if isinstance(item, dict) and not item.get('draft') and
-                  isinstance(item.get('tag_name'), str) and re.fullmatch(r'v[0-9]+\.[0-9]+\.[0-9]+(?:-beta)?', item['tag_name'])]
+                  isinstance(item.get('tag_name'), str) and re.fullmatch(rf'v{NUMBER}\.{NUMBER}\.{NUMBER}(?:-beta)?', item['tag_name'])]
     for release in sorted(candidates, key=lambda item: dist._version(item['tag_name'][1:]), reverse=True):
         try:
             platform_assets(release, target)

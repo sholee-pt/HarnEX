@@ -15,6 +15,34 @@ REPO = Path(__file__).resolve().parents[1]
 
 
 class GraftTests(unittest.TestCase):
+    def test_disable_preserves_skill_changed_during_settings_commit(self):
+        """Keep concurrent edits while persisting the user's retrieval opt-out."""
+        self.enable()
+        skill = self.root / graft.SKILL_PATH
+        save = graft._save
+        def edit_after_save(path, value):
+            """Simulate an edit between authorization and deletion."""
+            save(path, value)
+            skill.write_bytes(b'Concurrent project instructions')
+        with mock.patch.object(graft, '_save', side_effect=edit_after_save):
+            self.run_command('disable')
+        self.assertFalse(self.run_command('status')['enabled'])
+        self.assertEqual(skill.read_bytes(), b'Concurrent project instructions')
+
+    def test_disable_still_removes_unchanged_skill_after_access_time_change(self):
+        """Reading the skill on a strict-atime mount must not look like an edit."""
+        self.enable()
+        skill = self.root / graft.SKILL_PATH
+        save = graft._save
+        def read_after_save(path, value):
+            """Change access time without touching contents or modification time."""
+            save(path, value)
+            if skill.exists():
+                os.utime(skill, ns=(1000000000, skill.stat().st_mtime_ns))
+        with mock.patch.object(graft, '_save', side_effect=read_after_save):
+            self.run_command('disable')
+        self.assertFalse(skill.exists())
+
     def test_disable_failure_retains_cleanup_ownership_and_allows_retry(self):
         self.enable()
         skill = self.root / graft.SKILL_PATH

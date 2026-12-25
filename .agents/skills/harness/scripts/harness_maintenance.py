@@ -773,10 +773,14 @@ class Maintenance:
 
 
 def find_root(cwd):
+    """Return a project with a manifest without crossing an incomplete installation."""
+    if not isinstance(cwd, (str, Path)) or not Path(cwd).is_absolute():
+        return None
     root = harness_state.workspace_root(cwd)
     for candidate in (root, *root.parents):
-        if (candidate / '.harness/manifest.json').is_file():
-            return candidate
+        if harness_state.has_project_boundary(candidate):
+            path = harness_state.resolve_inside(candidate, '.harness/manifest.json')
+            return candidate if path.is_file() else None
     return None
 
 

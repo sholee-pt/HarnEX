@@ -387,8 +387,16 @@ def validate_instruction(plan: dict) -> str:
         raise PlanError("instruction.managedBlock must contain only the managed block")
     if "$project-harness" not in managed_block:
         raise PlanError("instruction.managedBlock must explicitly reference $project-harness")
+    guidance = activation_guidance()
+    if guidance not in extracted:
+        extracted = extracted.replace(harness_state.END_MARKER, guidance + "\n" + harness_state.END_MARKER)
+    return extracted
+
+
+def activation_guidance() -> str:
+    """Return the standard pointer text shared by generation and orphan review."""
     # Native project instructions replace per-conversation activation prompts.
-    guidance = (
+    return (
         "Read `.agents/skills/project-harness/SKILL.md` before project work and follow its routing contract. "
         "Use generated skills and agents only when their responsibilities fit the task; handle simple work directly. "
         "Reuse this project harness in new and resumed Codex conversations without inserting a bootstrap user turn.\n\n"
@@ -405,9 +413,6 @@ def validate_instruction(plan: dict) -> str:
         "`.agents/skills/harness/references/maintenance.md` only for eligible bounded reviews. "
         "Do not review or rewrite the harness every turn or add agents merely because scope grows."
     )
-    if guidance not in extracted:
-        extracted = extracted.replace(harness_state.END_MARKER, guidance + "\n" + harness_state.END_MARKER)
-    return extracted
 
 
 def evidence_paths(project: dict, topology: dict) -> set[str]:
@@ -587,8 +592,8 @@ def build_application(root: Path, plan: dict) -> dict:
     snapshot.verify()
     capability_policies = require_list(plan.get("capabilityPolicies"), "capabilityPolicies")
     managed_block = validate_instruction(plan)
-    manifest_path = harness_state.resolve_inside(root, ".harness/manifest.json")
-    manifest_bytes = manifest_path.read_bytes() if manifest_path.exists() else None
+    manifest_path, present = harness_state.resolve_lexical_regular_inside(root, ".harness/manifest.json", label="manifest")
+    manifest_bytes = manifest_path.read_bytes() if present else None
     manifest_mode = harness_state.current_mode(manifest_path) if manifest_bytes is not None else harness_state.DEFAULT_FILE_MODE
     manifest, old_managed = existing_manifest_state(root)
     try:
@@ -639,6 +644,10 @@ def build_application(root: Path, plan: dict) -> dict:
         managed_instruction is None or managed_instruction.get("kind") != "managed-block"
     ):
         raise PlanError(f"instruction block in {instruction_relative} is not owned by Harness")
+    if manifest is None:
+        errors = harness_state.unowned_artifact_errors(root)
+        if errors:
+            raise PlanError(" ".join(errors))
     # Configuration authorizes adding our delimited pointer; never replace the
     # user's surrounding instructions or claim ownership of their content.
     instruction_mode = "managed-pointer"
@@ -715,7 +724,8 @@ def build_application(root: Path, plan: dict) -> dict:
         "managedFiles": sorted(desired_entries.values(), key=lambda item: item["path"]),
     }
     manifest_text = json.dumps(desired_manifest, indent=2, ensure_ascii=False) + "\n"
-    current_bytes = manifest_path.read_bytes() if manifest_path.exists() else None
+    _, present = harness_state.resolve_lexical_regular_inside(root, ".harness/manifest.json", label="manifest")
+    current_bytes = manifest_path.read_bytes() if present else None
     if current_bytes != manifest_bytes or (manifest_bytes is not None and not harness_state.mode_matches(manifest_path, manifest_mode)):
         raise PlanError("manifest changed during application planning; retry against the current installation")
     if manifest_bytes is None:
@@ -796,7 +806,7 @@ def application_actions(application: dict) -> dict[str, str]:
         action = item.get("action")
         if not isinstance(relative, str) or relative in action_by_path:
             raise PlanError(f"invalid or duplicate application action path: {relative!r}")
-        if action not in {"create", "update", "unchanged"}:
+        if not isinstance(action, str) or action not in {"create", "update", "unchanged"}:
             raise PlanError(f"invalid application action for {relative!r}: {action!r}")
         action_by_path[relative] = action
 
@@ -836,6 +846,12 @@ def _apply_application(application: dict) -> dict:
     root = application["manifestPath"].parents[1]
     if application.get("instructionRelative") != harness_state.active_instruction_relative(root):
         raise PlanError("active Codex instruction changed before apply; review the current configuration")
+    for relative in harness_state.marked_instructions(root):
+        if relative != application["instructionRelative"]:
+            raise PlanError(f"unexpected Harness markers in {relative} before apply")
+    if action_by_path.get(".harness/manifest.json") == "create":
+        if harness_state.has_router_content(root, excluding=action_by_path):
+            raise PlanError("Project router files appeared before apply. Preserve them and review their ownership.")
     for entry in application["evidencePreconditions"]:
         relative, expected = entry["path"], entry["sha256"]
         path = harness_state.resolve_inside(root, relative, must_exist=True)

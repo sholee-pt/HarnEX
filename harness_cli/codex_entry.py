@@ -167,12 +167,9 @@ def main(args):
     env = codex_environment()
     if interactive(args):
         from .auto_relay import working_directory
-        from .workspace_context import PATH as context_path, prepare
+        from .workspace_context import prepare_existing
         location = Path(working_directory(args)).resolve()
-        for project in (location, *location.parents):
-            if (project / context_path).is_file():
-                prepare(project, [str(binary)])
-                break
+        prepare_existing(location, [str(binary)])
     if not interactive(args):
         os.execve(str(binary), [str(binary), *args], env)
     if os.environ.get('HARNESS_CODEX_NATIVE') == '1':

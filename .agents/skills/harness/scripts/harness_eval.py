@@ -114,7 +114,7 @@ def _configuration_content(root: Path, manifest: dict[str, Any] | None) -> tuple
     """Bind owned agent files and complete managed skill resources, not manifest metadata."""
     if manifest is None:
         _, present = harness_state.resolve_lexical_regular_inside(root, ".agents/skills/project-harness/SKILL.md", label="project harness")
-        if present:
+        if present or harness_state.unowned_artifact_errors(root):
             raise types.EvaluationError("project harness content has no ownership manifest")
         return [], None
     topology = manifest.get("topology")

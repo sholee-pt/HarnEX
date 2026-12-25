@@ -28,6 +28,9 @@ Git-tracked project files remain editable within a requested task. Commit, push 
 
 ## Existing project instructions
 
+- 하위 프로젝트의 매니페스트가 사라져도 상위 프로젝트에 대신 적용하지 말 것. 공유 마운트 또는 워크트리에서 호스트와 실제 경로를 확인하고 사용자가 선택한 루트를 유지할 것.
+- 비활성 지침을 포함한 루트 지침 후보에 소유권을 확인할 수 없는 표식이 있으면 [safe-update.md](safe-update.md)에 따라 충돌을 보고할 것. 생성기 설치 기록은 프로젝트 생성물의 소유권을 증명하지 않음.
+
 - If the active root instruction path is absent, Harness may create a managed pointer.
 - If a clean manifest already owns its marker block, Harness may update that block while preserving surrounding user content.
 - If no Harness markers exist, append a separately owned activation block to the active file while preserving its existing bytes. Modified or unowned markers require review. Legacy `explicit-skill` state migrates during reviewed config.

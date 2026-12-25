@@ -56,10 +56,15 @@ def read_frontmatter(path: Path) -> dict[str, str]:
 class Validator:
     def __init__(self, root: Path):
         self.root = root
+        self._reset_results()
+
+    def _reset_results(self) -> None:
+        """Keep each validation independent of previous checks on this workspace."""
         self.errors: list[str] = []
         self.warnings: list[str] = []
         self.manifest: dict = {}
         self.validation_layers: dict[str, dict[str, str]] = {}
+        self.pending_retirement: list[str] = []
         self.legacy_artifacts = False
         self.upgrade_requirements: list[str] = []
         self.compatibility_state = "failed"
@@ -88,7 +93,7 @@ class Validator:
     def path(self, relative: str, *, must_exist: bool = True) -> Path | None:
         try:
             return harness_state.resolve_inside(self.root, relative, must_exist=must_exist)
-        except harness_state.StateError as exc:
+        except (OSError, harness_state.StateError) as exc:
             self.error(str(exc))
             return None
 
@@ -97,6 +102,7 @@ class Validator:
             _, manifest = harness_state.load_manifest(self.root)
             if manifest is None:
                 self.error("missing .harness/manifest.json")
+                self.errors.extend(harness_state.unowned_artifact_errors(self.root))
                 return
             harness_state.validate_runtime(manifest)
             self.manifest = manifest
@@ -307,6 +313,7 @@ class Validator:
         expected = f".agents/skills/{name}/SKILL.md"
         if relative != expected:
             self.error(f"skill {name} path must be {expected}")
+            return name
         path = self.path(relative)
         if path is None:
             return name
@@ -365,6 +372,7 @@ class Validator:
         expected = f".codex/agents/{name}.toml"
         if relative != expected:
             self.error(f"agent {name} path must be {expected}")
+            return
         path = self.path(relative)
         data = self.validate_codex_agent(name, path, relative) if path is not None else None
         if data is not None and isinstance(data.get("developer_instructions"), str):
@@ -379,9 +387,9 @@ class Validator:
             self.error(f"agent {name} skills must be an array")
         else:
             for skill in skills:
-                if skill not in known_skills:
+                if not isinstance(skill, str) or skill not in known_skills:
                     self.error(f"agent {name} references unknown skill {skill!r}")
-                elif data is not None and skill not in data.get("developer_instructions", ""):
+                elif data is not None and isinstance(data.get("developer_instructions"), str) and skill not in data["developer_instructions"]:
                     self.error(
                         f"agent {name} must mention linked skill {skill!r} in developer_instructions"
                     )
@@ -466,8 +474,11 @@ class Validator:
                 continue
             if not harness_transaction.is_allowed_target(relative, root=self.root):
                 self.error(f"managed path is outside project artifact ownership: {relative!r}")
+                continue
             if harness_state.is_instruction_relative(self.root, relative) and entry.get("kind") != "managed-block":
                 self.error(f"root instruction must retain managed-block ownership: {relative}")
+            if entry.get("kind") == "managed-block" and relative != self.manifest.get("instructionFile"):
+                self.error(f"managed-block ownership is limited to instructionFile: {relative}")
             if relative in managed_paths:
                 self.error(f"duplicate managed path: {relative}")
             elif isinstance(relative, str):
@@ -516,12 +527,16 @@ class Validator:
             self.error(error)
 
     def validate_root_pointer(self) -> None:
+        """Validate only the selected project instruction without following a manifest-supplied path."""
         workspace = self.manifest.get("workspace")
         instruction_mode = workspace.get("instructionMode") if isinstance(workspace, dict) else None
         filename = self.manifest.get("instructionFile")
         try:
             active = harness_state.active_instruction_relative(self.root)
-        except harness_state.StateError as exc:
+            for relative in harness_state.marked_instructions(self.root):
+                if relative != filename:
+                    self.error(f"additional Harness markers in {relative} have no ownership record")
+        except (OSError, harness_state.StateError) as exc:
             self.error(f"could not discover project instructions: {exc}")
             return
         if instruction_mode == "explicit-skill":
@@ -544,11 +559,12 @@ class Validator:
             return
         if filename != active:
             self.error(f"instructionFile {filename!r} is inactive; Codex will prefer {active!r}")
-        path = self.root / filename
-        if not path.exists():
-            self.error(f"missing root instruction file: {filename}")
             return
         try:
+            path, present = harness_state.resolve_lexical_regular_inside(self.root, filename, label="root instruction")
+            if not present:
+                self.error(f"missing root instruction file: {filename}")
+                return
             harness_state.extract_managed_block(path.read_text(encoding="utf-8"))
         except (OSError, UnicodeError, harness_state.StateError) as exc:
             self.error(f"invalid managed block in {filename}: {exc}")
@@ -569,7 +585,7 @@ class Validator:
             if entry.get("kind", "file") != "file":
                 continue
             relative = entry.get("path")
-            if not isinstance(relative, str):
+            if not isinstance(relative, str) or not harness_transaction.is_allowed_target(relative, root=self.root):
                 continue
             path = self.path(relative)
             if path is None:
@@ -606,7 +622,8 @@ class Validator:
         harness_workspace.validate_manifest_protection(self.root, workspace, paths)
 
     def run(self) -> dict:
-        self.root_context = None
+        """Report the current on-disk state without reusing previous manifest data."""
+        self._reset_results()
         def validate_transaction_state() -> None:
             transaction = harness_state.transaction_status(self.root)
             if transaction is not None:
@@ -731,7 +748,7 @@ class Validator:
             "externalCapabilities": external_capabilities,
             "errors": self.errors,
             "warnings": self.warnings,
-            "pendingRetirement": getattr(self, "pending_retirement", []),
+            "pendingRetirement": self.pending_retirement,
         }
 
 

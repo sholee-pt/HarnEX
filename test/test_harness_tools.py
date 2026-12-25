@@ -962,6 +962,8 @@ class ApplyTests(unittest.TestCase):
                 updated["desiredModes"],
                 updated["managedPreconditions"],
             )
+            journal["state"] = "applying"
+            harness_transaction._write_journal(root, journal)
             operation = next(
                 item
                 for item in journal["operations"]
@@ -1047,6 +1049,8 @@ class ApplyTests(unittest.TestCase):
                 application["managedPreconditions"],
             )
             self.assertIsNotNone(journal)
+            journal["state"] = "applying"
+            harness_transaction._write_journal(root, journal)
             operation = journal["operations"][0]
             target = harness_state.resolve_inside(root, operation["path"])
             stage = harness_state.resolve_inside(root, operation["stage"], must_exist=True)

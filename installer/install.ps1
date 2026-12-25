@@ -288,8 +288,8 @@ Write-Host "Installation complete. Detailed log: $installLog"
     if ($liveProgress -and ('HarnessInstallClock' -as [type])) { [HarnessInstallClock]::Stop() }
     [IO.File]::AppendAllText($installLog, "$_`n")
     Write-Host "`n${installStep}: failed. Last log lines:"
-    Select-String -LiteralPath $installLog -Pattern '^harness:' | ForEach-Object { Write-Host $_.Line }
-    Get-Content -LiteralPath $installLog -Tail 15 | ForEach-Object { Write-Host $_ }
+    Select-String -LiteralPath $installLog -Pattern '^(harness|harnex):' | ForEach-Object { Write-Host $_.Line }
+    Get-Content -LiteralPath $installLog -Tail 15 | Where-Object { $_ -notmatch '^(harness|harnex):' } | ForEach-Object { Write-Host $_ }
     throw "$_ Detailed log: $installLog"
 } finally {
     if ($liveProgress -and ('HarnessInstallClock' -as [type])) { [HarnessInstallClock]::Stop() }

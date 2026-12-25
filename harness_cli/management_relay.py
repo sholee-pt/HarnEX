@@ -64,18 +64,16 @@ class Controls:
 
     async def cwd(self, thread):
         result = await self.call('thread/read', {'threadId': thread, 'includeTurns': False})
-        cwd = (result.get('thread') or {}).get('cwd')
-        if not isinstance(cwd, str):
+        metadata = result.get('thread') if isinstance(result, dict) else None
+        cwd = metadata.get('cwd') if isinstance(metadata, dict) else None
+        if not isinstance(cwd, str) or not Path(cwd).is_absolute():
             raise ValueError('Codex did not report the conversation directory; no project was selected.')
         return project_root(cwd)
 
     async def root(self, params):
+        from .workspace_context import nearest_project
         location = await self.cwd(params['threadId'])
-        # Match the nearest existing project harness, including launches in children.
-        for root in (location, *location.parents):
-            if (root / '.harness/manifest.json').is_file():
-                return root
-        return location
+        return nearest_project(location)
 
     async def cli(self, root, arguments, *, timeout=60, global_command=False, output_limit=96 * 1024):
         env = {**self.relay.env, 'HARNESS_NO_UPDATE_CHECK': '1', 'PYTHONIOENCODING': 'utf-8'}
@@ -214,9 +212,11 @@ class Controls:
 
     async def configuration(self, params, root, command, arguments):
         from .management_wizard import goal_arguments
-        from .project import _configuration_prompt, load_installer, _assert_no_transaction
+        from .project import _configuration_prompt, load_installer, _assert_no_transaction, _check_missing_manifest
         goal, _ = goal_arguments(root, arguments)
         _assert_no_transaction(root, load_installer(self.source))
+        _check_missing_manifest(root)
+        self.configuring.pop(params['threadId'], None)
         await self.cancel_completion(params['threadId'])
         await self.cli(root, ['init', '--install-only'], timeout=90)
         await self.call('skills/list', {'cwds': [str(root)], 'forceReload': True})
@@ -285,12 +285,14 @@ class Controls:
         await self.event('turn/started', threadId=thread, turn=value)
         status = 'completed'
         submission = None
+        configuring = False
         try:
             text = await self.execute(thread, turn, root, command, arguments)
             if isinstance(text, dict) and 'configuration' in text:
                 if self.submit is None:
                     raise ValueError('Native configuration submission is unavailable; no model task was started.')
                 submission = await self.configuration(params, *text['configuration'])
+                configuring = True
                 text = 'Settings confirmed. Starting project configuration with this conversation model and permissions.'
             elif isinstance(text, dict) and 'review' in text:
                 if self.submit is None:
@@ -300,13 +302,13 @@ class Controls:
             await self.text(thread, turn, 'HarnEX management · local command\n\n```text\n' + text.replace('```', "'''") + '\n```')
         except asyncio.CancelledError:
             status = 'interrupted'
-            self.configuring.pop(thread, None)
         except Exception as exc:
             status = 'failed'
             value['error'] = {'message': ui.clean(exc), 'codexErrorInfo': None, 'additionalDetails': None}
-            self.configuring.pop(thread, None)
             await self.text(thread, turn, 'HarnEX management: ' + ui.clean(exc))
         finally:
+            if configuring and status != 'completed':
+                self.configuring.pop(thread, None)
             await self.event('turn/completed', threadId=thread, turn={**value, 'status': status})
         if submission is not None and status == 'completed':
             try:
@@ -314,7 +316,8 @@ class Controls:
                     raise ValueError('Native configuration submission is unavailable; no model task was started.')
                 await self.submit(submission)
             except (OSError, ValueError, TimeoutError) as exc:
-                self.configuring.pop(thread, None)
+                if configuring:
+                    self.configuring.pop(thread, None)
                 await self.event('warning', threadId=thread, message='Configuration submission was not confirmed. Check the conversation before retrying; no automatic replay. ' + ui.clean(exc))
 
     async def execute(self, thread, turn, root, command, arguments, *, from_menu=False):
@@ -331,11 +334,13 @@ class Controls:
             if arguments not in ([], ['--include-generator']) or command == 'reset' and arguments:
                 raise ValueError('Removal accepts only --include-generator; reset accepts no arguments.')
             plan = json.loads(await self.cli(root, ['remove', *arguments, '--dry-run', '--json'], output_limit=4 * 1024 * 1024))
+            if command == 'reset' and plan.get('resetConflict'):
+                raise ValueError(plan['resetConflict'])
             if not plan.get('actions'):
                 return 'No owned files to remove. Use /harnex/init to configure the project.'
             preview = '\n'.join(item['action'] + ': ' + item['path'] for item in plan['actions'])
             await self.text(thread, turn, '```text\n' + preview.replace('```', "'''") + '\n```')
-            choice = await self.choose(thread, turn, 'Remove only the displayed owned project files?', [('Remove', 'Apply the reviewed removal'), ('Back', 'Preserve all files')])
+            choice = await self.choose(thread, turn, 'Project: ' + ui.clean(root) + '\nRemove only the displayed owned project files?', [('Remove', 'Apply the reviewed removal'), ('Back', 'Preserve all files')])
             if choice == 'Back':
                 return None if from_menu else 'Removal cancelled; no files changed.'
             self.configuring.pop(thread, None)

@@ -86,14 +86,14 @@ The [README Windows section](../README.md#for-windows) tracks the latest availab
 ## Source installation
 
 ```bash
-git clone --branch v0.36.4-beta --single-branch https://github.com/sholee-pt/HarnEX.git
+git clone --branch v0.37.0-beta --single-branch https://github.com/sholee-pt/HarnEX.git
 bash HarnEX/installer/install.sh
 source ~/.bashrc
 ```
 
 On Windows, the source installer can be exercised from PowerShell for development: `& ./HarnEX/installer/install.ps1` under your normal script execution policy. This does not establish a verified Windows native release. The source scripts install an existing checkout; `install_harnex.sh` and `.ps1` first download a release and then invoke the corresponding source installer. Installation does not alter project Git state.
 
-Selecting a branch in `git clone` selects the initial source only; it does not pin HarnEX's update channel. New installations without an explicit HarnEX branch pin follow published releases, while `reuse` preserves an existing pin. For deliberate development tracking, the Linux source installer accepts `--branch v0.36.4-beta`; the installed CLI also accepts `harnex update --branch v0.36.4-beta`. That CLI command can update source immediately and saves the pin. It does not publish or verify a matching Windows native package.
+Selecting a branch in `git clone` selects the initial source only; it does not pin HarnEX's update channel. New installations without an explicit HarnEX branch pin follow published releases, while `reuse` preserves an existing pin. For deliberate development tracking, the Linux source installer accepts `--branch v0.37.0-beta`; the installed CLI also accepts `harnex update --branch v0.37.0-beta`. That CLI command can update source immediately and saves the pin. It does not publish or verify a matching Windows native package.
 
 The v0.33.0-beta updater introduces a source-layout contract while retaining the
 complete earlier file layout as an upgrade bridge. Later refactors can declare

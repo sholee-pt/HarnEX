@@ -94,19 +94,18 @@ def _require_text(value: Any, label: str) -> str:
 
 
 def _find_harness_root(cwd: Path) -> Path | None:
+    """Select only a confirmed operations workspace inside the nearest project boundary."""
     try:
-        current = cwd.resolve(strict=True)
-    except (OSError, RuntimeError):
-        return None
-    if not current.is_dir():
+        current = harness_state.workspace_root(cwd)
+    except (OSError, harness_state.StateError):
         return None
     for candidate in (current, *current.parents):
-        manifest_path = candidate / ".harness" / "manifest.json"
-        if not manifest_path.is_file():
-            continue
         try:
+            if not harness_state.has_project_boundary(candidate):
+                continue
+            manifest_path = harness_state.resolve_inside(candidate, ".harness/manifest.json", must_exist=True)
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeError, json.JSONDecodeError):
+        except (OSError, UnicodeError, json.JSONDecodeError, harness_state.StateError):
             return None
         if not isinstance(manifest, dict):
             return None
@@ -509,6 +508,8 @@ def record_hook_event(
     if event_type not in HOOK_EVENTS:
         raise OperationsError(f"unsupported hook event: {event_type}")
     cwd = Path(_require_text(hook.get("cwd"), "cwd"))
+    if not cwd.is_absolute():
+        return {"recorded": False, "reason": "not-a-local-harness-workspace"}
     root = _find_harness_root(cwd)
     if root is None:
         return {"recorded": False, "reason": "not-a-local-harness-workspace"}

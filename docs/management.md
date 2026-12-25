@@ -14,6 +14,17 @@ Linux adapter. The separately published Windows native package uses terminal
 
 ## Guided setup
 
+The project shown in the menu is the nearest HarnEX workspace detected from
+the conversation directory. A nested generator, context, pending transaction,
+project router or leftover activation block can identify a project even when
+its manifest is missing. Check the displayed path before accepting a change.
+For a new subproject with no such files, select its directory explicitly.
+
+If setup finds unowned instructions or router files, inspect **Diagnostics →
+Status** and **Diagnostics → Doctor**. Follow the [recovery steps in a terminal](sessions.md#missing-manifest-and-leftover-instructions).
+The menu does not approve removing an unowned block. A failed diagnostic leaves
+any pending configuration check in place.
+
 The menu shows the selected project and current after-exit reservation, then
 groups related actions:
 
@@ -174,7 +185,9 @@ keyboard handling, including Esc interruption; HarnEX does not intercept keys.
 
 Both interfaces retain the existing ownership, modified-file conflict and
 transaction recovery checks. In-conversation confirmation is bound to the
-reviewed removal plan; a later file change requires a fresh preview. After
+reviewed removal plan. A later file change requires a fresh preview. Reset
+stops before removal if unowned files in the project router would block a new
+configuration. A separate removal preserves those files. After
 successful removal, a second confirmation can remove **empty parents of the
 removed files** under project `.agents`, `.codex`, and `.harness`. This does not
 establish that every such directory was originally created by HarnEX; existing

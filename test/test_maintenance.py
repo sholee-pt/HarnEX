@@ -128,6 +128,15 @@ class MaintenanceTests(unittest.TestCase):
         return {p.relative_to(self.root): (p.read_bytes(), p.stat().st_mtime_ns)
                 for p in self.root.rglob('*') if p.is_file()}
 
+    def test_missing_nested_manifest_does_not_attribute_hooks_to_parent(self):
+        """A missing manifest must not move maintenance or routing evidence into a parent project."""
+        nested = self.root / 'nested'
+        child = nested / 'src'
+        child.mkdir(parents=True)
+        self.assertEqual(maintenance.find_root(child), self.root.resolve())
+        (nested / 'AGENTS.md').write_text('<!-- harness:begin -->\nUse $project-harness\n<!-- harness:end -->\n')
+        self.assertIsNone(maintenance.find_root(child))
+
     def signal(self, reason='scope-changed', observation='turn-a'):
         if self.manager.store.fingerprint(b'session-a') not in self.manager._read(self.manager._location())['sessions']:
             self.hook('SessionStart')

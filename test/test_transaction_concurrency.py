@@ -25,6 +25,32 @@ class TransactionConcurrencyTests(unittest.TestCase):
         return transaction.prepare_transaction(self.root, outputs, dict.fromkeys(outputs, 'create'),
                                                {}, {}, dict.fromkeys(outputs, 0o644), [])
 
+    def test_shared_project_journal_reservation_preserves_a_competing_writer(self):
+        """Simulate another host winning the journal race after our local checks."""
+        original = transaction._write_journal
+        path = transaction.journal_path(self.root)
+        def claim_first(root, journal):
+            """Reserve the project between preflight and journal creation."""
+            path.parent.mkdir(exist_ok=True)
+            path.write_bytes(b'other writer')
+            original(root, journal)
+        with mock.patch.object(transaction, '_write_journal', side_effect=claim_first):
+            with self.assertRaisesRegex(transaction.TransactionError, 'ownership changed'):
+                self.prepare('alpha')
+        self.assertEqual(path.read_bytes(), b'other writer')
+        self.assertFalse((self.root / '.harness/transactions').exists())
+
+    def test_prepared_recovery_never_claims_an_identical_external_file(self):
+        """A staging hash cannot establish ownership before application starts."""
+        journal = self.prepare('alpha')
+        target = self.root / journal['operations'][0]['path']
+        target.parent.mkdir(parents=True)
+        target.write_bytes(b'alpha')
+        with self.assertRaisesRegex(transaction.TransactionError, 'before application began'):
+            transaction.recover_transaction(self.root)
+        self.assertEqual(target.read_bytes(), b'alpha')
+        self.assertEqual(transaction.load_journal(self.root), journal)
+
     def test_other_preparation_cannot_replace_journal_during_failed_apply(self):
         first = self.prepare('alpha', 'beta')
         attempted, finished = threading.Event(), threading.Event()
@@ -88,6 +114,8 @@ class TransactionConcurrencyTests(unittest.TestCase):
         modes = {path: harness_state.current_mode(self.root / path) for path in paths}
         journal = transaction.prepare_transaction(self.root, outputs, dict.fromkeys(paths, 'update'),
             dict.fromkeys(paths, harness_state.digest_bytes(b'original')), modes, modes, [])
+        journal['state'] = 'applying'
+        transaction._write_journal(self.root, journal)
         for relative in paths:
             (self.root / relative).write_bytes(b'updated')
         write = harness_state.atomic_write_bytes
@@ -185,8 +213,10 @@ class TransactionConcurrencyTests(unittest.TestCase):
         external.mkdir()
         (external / 'SKILL.md').write_bytes(b'updated')
         modes = {path: harness_state.current_mode(self.root / path) for path in paths}
-        transaction.prepare_transaction(self.root, dict.fromkeys(paths, 'updated'), dict.fromkeys(paths, 'update'),
+        journal = transaction.prepare_transaction(self.root, dict.fromkeys(paths, 'updated'), dict.fromkeys(paths, 'update'),
             dict.fromkeys(paths, harness_state.digest_bytes(b'original')), modes, modes, [])
+        journal['state'] = 'applying'
+        transaction._write_journal(self.root, journal)
         for relative in paths:
             (self.root / relative).write_bytes(b'updated')
         parent = (self.root / paths[0]).parent

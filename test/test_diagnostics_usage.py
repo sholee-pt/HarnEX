@@ -20,8 +20,10 @@ import harness_eval
 import harness_eval_compare as compare
 import harness_eval_types as types
 import harness_eval_view as evaluation_view
+import harness_instruction_audit
 import harness_plan_builder
 import harness_teamplay
+import harness_topology
 import harness_usage
 import validate_harness
 import test_harness_evaluation as evaluation_fixtures
@@ -82,6 +84,122 @@ class ActivationDiagnosticsTests(unittest.TestCase):
             self.assertEqual(report["activation"]["status"], "blocked")
             self.assertEqual(list(root.iterdir()), [])
 
+    def test_missing_manifest_reports_orphaned_fallback_and_preserves_user_text(self) -> None:
+        """Keep a configured fallback visible to diagnostics even after hidden files are lost."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / ".codex").mkdir()
+            (root / ".codex/config.toml").write_text('project_doc_fallback_filenames = ["TEAM.md"]\n', encoding="utf-8")
+            (root / "AGENTS.md").write_bytes(b" \r\n")
+            (root / "TEAM.md").write_bytes(b"User text\r\n<!-- harness:begin -->\nUse $project-harness.\n<!-- harness:end -->")
+            before = snapshot(root)
+            report = harness_doctor.diagnose(root)
+            self.assertFalse(report["valid"])
+            self.assertIn("missing .harness/manifest.json", report["errors"])
+            self.assertTrue(any("TEAM.md" in error for error in report["errors"]), report["errors"])
+            self.assertIn("TEAM.md", {item["path"] for item in report["instructionInventory"]["surfaces"]})
+            self.assertEqual(before, snapshot(root))
+
+    def test_recheck_after_manifest_loss_and_restoration_uses_only_current_files(self) -> None:
+        """Keep earlier reports intact and discard stale ownership between checks."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            harness_apply.apply_application(harness_apply.build_application(root, minimal_plan(root)))
+            validator = validate_harness.Validator(root)
+            original = validator.run()
+            path = root / ".harness/manifest.json"
+            saved = path.read_bytes()
+            path.unlink()
+            missing = validator.run()
+            self.assertFalse(missing["valid"])
+            self.assertEqual(missing["validationLayers"]["managedOwnership"]["status"], "blocked")
+            self.assertEqual(validator.manifest, {})
+            self.assertEqual(original["errors"], [])
+            path.write_bytes(saved)
+            self.assertTrue(validator.run()["valid"])
+            self.assertIn("missing .harness/manifest.json", missing["errors"])
+
+    def test_invalid_instruction_file_does_not_open_unselected_paths(self) -> None:
+        """Reject malformed manifest instructions before opening a file outside the project."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "project"
+            root.mkdir()
+            harness_apply.apply_application(harness_apply.build_application(root, minimal_plan(root)))
+            path = root / ".harness/manifest.json"
+            manifest = json.loads(path.read_bytes())
+            outside = root.parent / "outside.md"
+            outside.write_text("Private notes", encoding="utf-8")
+            manifest["instructionFile"] = "../outside.md"
+            path.write_text(json.dumps(manifest), encoding="utf-8")
+            original_open = Path.open
+            def checked_open(candidate, *args, **kwargs):
+                """Detect reads of the external file regardless of its path spelling."""
+                self.assertNotEqual(candidate.resolve(), outside.resolve())
+                return original_open(candidate, *args, **kwargs)
+            with mock.patch.object(Path, "open", checked_open):
+                report = harness_doctor.diagnose(root)
+            self.assertFalse(report["valid"])
+            self.assertTrue(any("configured root instruction" in error for error in report["errors"]))
+
+    def test_instruction_inventory_skips_nonregular_and_unrelated_files(self) -> None:
+        """Keep inspector reads restricted to regular native entry points."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "AGENTS.md").mkdir()
+            (root / "private.toml").write_text("user = 1", encoding="utf-8")
+            report = harness_instruction_audit.inspect(root, {"managedFiles": [{"path": "private.toml"}]})
+            self.assertEqual(report["files"], 0)
+            skipped = {item["path"]: item["reason"] for item in report["skipped"]}
+            self.assertIn("not a regular file", skipped["AGENTS.md"])
+            self.assertIn("private.toml", skipped)
+
+    def test_additional_managed_root_block_is_not_valid_ownership(self) -> None:
+        """Reject an extra owned pointer that regeneration would silently abandon."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            harness_apply.apply_application(harness_apply.build_application(root, minimal_plan(root)))
+            path = root / ".harness/manifest.json"
+            manifest = json.loads(path.read_bytes())
+            pointer = next(entry for entry in manifest["managedFiles"] if entry["kind"] == "managed-block")
+            override = root / "AGENTS.override.md"
+            override.write_bytes((root / pointer["path"]).read_bytes())
+            manifest["instructionFile"] = override.name
+            manifest["managedFiles"].append({**pointer, "path": override.name})
+            path.write_text(json.dumps(manifest), encoding="utf-8")
+            before = snapshot(root)
+            report = harness_doctor.diagnose(root)
+            self.assertFalse(report["valid"])
+            self.assertTrue(any("managed-block ownership is limited" in error for error in report["errors"]))
+            with self.assertRaisesRegex(harness_apply.PlanError, "managed-block ownership is limited"):
+                harness_apply.existing_manifest_state(root)
+            self.assertEqual(before, snapshot(root))
+
+    def test_malformed_topology_selectors_report_the_invalid_field(self) -> None:
+        """Reject malformed routing, access and policy values through the normal diagnostics."""
+        plan = json.loads((REPO_ROOT / "test/fixtures/coordinated-cross-contract-plan.json").read_bytes())
+        topology, policies = plan["topology"], plan["capabilityPolicies"]
+        agent = topology["agents"][0]
+        for item, field in ((topology["boundaries"][0]["persistence"], "kind"),
+                            (topology["classification"], "dependencyShape"), (agent, "scope"),
+                            (agent["fileAccess"][0], "mode"), (topology["qualityPatternPolicies"][0], "name"),
+                            (policies[0], "semanticMode"), (policies[0], "preferredRuntimeMapping"),
+                            (topology["routingPolicies"][0], "recommendedExecutionClass")):
+            for invalid in ([], {}):
+                with self.subTest(field=field, invalid=invalid), mock.patch.dict(item, {field: invalid}):
+                    with self.assertRaisesRegex(harness_topology.TopologyError, field):
+                        harness_topology.validate_contract(topology, policies)
+        with mock.patch.dict(agent, {"skills": [{}]}), self.assertRaisesRegex(harness_topology.TopologyError, "skills"):
+            harness_topology.validate_contract(topology, policies)
+        with self.assertRaisesRegex(harness_topology.TopologyError, "scope"):
+            harness_topology.normalize_scope("src/\x00file", "scope")
+        with mock.patch.dict(policies[0], {"preferredRuntimeMapping": "runtime-native", "probe": {"mode": "runtime-check"}, "fallback": {"semanticMode": []}}):
+            with self.assertRaisesRegex(harness_topology.TopologyError, "fallback.semanticMode"):
+                harness_topology.validate_contract(topology, policies)
+        with mock.patch.dict(topology["routingPolicies"][0], {"activeBoundaryRefs": []}), mock.patch.dict(
+            topology["qualityPatternPolicies"][0], {"activeBoundaryRefs": [{}]}
+        ):
+            harness_topology.validate_contract(topology, policies)
+
     def test_wrong_environment_is_reported_without_changing_installation(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -94,6 +212,7 @@ class ActivationDiagnosticsTests(unittest.TestCase):
 
     def test_malformed_manifest_fields_block_activation_without_breaking_diagnostics(self) -> None:
         for field, expected in (("agent-name", "invalid agent name"),
+                                ("agent-skill", "references unknown skill"),
                                 ("managed-path", "managed path must be a string"),
                                 ("classification", "topology.classification.class is unsupported")):
             for value in ([], {}):
@@ -104,6 +223,8 @@ class ActivationDiagnosticsTests(unittest.TestCase):
                     manifest = json.loads(path.read_text(encoding="utf-8"))
                     if field == "agent-name":
                         manifest["topology"]["agents"].append({"name": value})
+                    elif field == "agent-skill":
+                        manifest["topology"]["agents"].append({"name": "reviewer", "path": ".codex/agents/reviewer.toml", "skills": [value]})
                     elif field == "managed-path":
                         manifest["managedFiles"].append({"path": value, "kind": "file"})
                     else:

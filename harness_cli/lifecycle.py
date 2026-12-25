@@ -19,6 +19,7 @@ from pathlib import Path
 import re
 import stat
 import sys
+import tempfile
 import uuid
 
 from .project_installer import load_installer
@@ -356,8 +357,10 @@ def _plan(root: Path, include_generator: bool, helpers) -> tuple[dict, list, lis
                 pointers.append((relative, current.data[:start] + current.data[finish:], current, entry))
             else:
                 add(relative, "file", entry=entry)
-    elif (root / ".agents/skills/project-harness/SKILL.md").exists():
-        raise LifecycleError("Project-harness files exist without an ownership manifest; preserving them.")
+    else:
+        errors = state.unowned_artifact_errors(root)
+        if errors:
+            raise LifecycleError(" ".join(errors))
     retained_generator_files = []
     if include_generator:
         destination = installer.checked_path(root / GENERATOR)
@@ -401,7 +404,10 @@ def _plan(root: Path, include_generator: bool, helpers) -> tuple[dict, list, lis
               "actions": [{"path": item["path"], "action": "remove-managed-block" if item["after"] is not None else "remove-file"}
                           for item in operations], "writes": 0, "gitMetadataTouched": False,
               "emptyProjectDirectoriesRetained": True, "retainedGeneratorFiles": retained_generator_files}
-    report['planDigest'] = hashlib.sha256(json.dumps(operations, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+    if manifest is not None and state.has_router_content(root, excluding=managed):
+        report["resetConflict"] = "Unowned project router files would remain after removal. Review and preserve them outside the router before resetting."
+    scope = {"project": str(root), "operations": operations, "resetConflict": bool(report.get("resetConflict"))}
+    report['planDigest'] = hashlib.sha256(json.dumps(scope, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
     if retained_generator_files:
         report["warning"] = "Unlisted generator files are preserved. Move them out of the reserved generator directory before reinstalling."
     return report, operations, replacements
@@ -417,6 +423,75 @@ def _serialized(function):
         with helpers[-1].project_lock(root):
             return function(root, source_root=source_root, **kwargs)
     return locked
+
+
+@_serialized
+def recover_pointer(root: Path, *, source_root: Path, confirm=None, dry_run=True, backup_dir=None) -> dict:
+    """Detach one reviewed orphan pointer without claiming ownership of other files."""
+    from . import presentation as ui
+    installer, application, state, _, transaction = _helpers(source_root)
+    root = _root(root, installer)
+    def check_project():
+        """Check ownership again after backup, before preparing the single-file transaction."""
+        transaction.ensure_no_pending_transaction(root)
+        if installer.checked_path(root / ".harness/manifest.json").exists():
+            raise LifecycleError("A manifest exists. Use doctor and the normal ownership checks.")
+        if state.has_router_content(root):
+            raise LifecycleError("Project router files remain. Restore the matching manifest or review those files manually.")
+        marked = state.marked_instructions(root)
+        if len(marked) != 1 or marked[0] != state.active_instruction_relative(root):
+            raise LifecycleError("Recovery requires exactly one marked, active root instruction file. Review the files manually.")
+        return marked[0]
+    relative = check_project()
+    path = root / relative
+    original = _file(path, installer)
+    if original is None or path.stat().st_nlink != 1:
+        raise LifecycleError("Recovery requires a single regular instruction file without hard links.")
+    block = state.extract_managed_block(original.data.decode("utf-8"))
+    normalized = block.replace("\r\n", "\n")
+    if "$project-harness" not in normalized or not normalized.endswith(application.activation_guidance() + "\n" + state.END_MARKER):
+        raise LifecycleError("Unrecognized or edited activation block. Preserve the file and review it manually.")
+    remainder = state.instruction_user_content(original.data)
+    try:
+        destination = (backup_dir if backup_dir is not None else Path.home() / ".harnex-recovery").expanduser()
+    except RuntimeError as exc:
+        raise LifecycleError("Cannot determine the backup location. Specify an absolute --backup-dir outside the project.") from exc
+    if ".." in destination.parts:
+        raise LifecycleError("Choose a backup directory without parent traversal components.")
+    destination = installer.checked_path(destination)
+    if destination.resolve().is_relative_to(root) or any(part.rstrip(" .").casefold() == ".git" for part in destination.parts):
+        raise LifecycleError("Choose --backup-dir outside the project and Git metadata.")
+    if destination.exists() and not destination.is_dir():
+        raise LifecycleError("Choose a directory for --backup-dir.")
+    preview = {"project": str(root), "instructionFile": relative, "original": original.metadata(), "backupDirectory": str(destination)}
+    digest = hashlib.sha256(json.dumps(preview, sort_keys=True).encode()).hexdigest()
+    if dry_run:
+        return {**preview, "state": "preview", "dryRun": True, "block": block, "planDigest": digest,
+                "guidance": "Review the entire block. Confirm only if it contains no instructions you need to keep. No files have changed.",
+                "nextCommand": ui.command(["harnex", "recover-pointer", "--project", root, "--backup-dir", destination, "--confirm", digest])}
+    if confirm != digest:
+        raise LifecycleError("The preview does not match this project or instruction file. Review a fresh preview.")
+    destination.mkdir(mode=0o700, parents=True, exist_ok=True)
+    installer.checked_path(destination)
+    with tempfile.NamedTemporaryFile(dir=destination, prefix="harnex-pointer-", suffix=".bak", delete=False) as stream:
+        backup = Path(stream.name)
+        stream.write(original.data)
+        stream.flush()
+        os.fsync(stream.fileno())
+    state.sync_directory(destination)
+    try:
+        if installer.checked_path(backup).read_bytes() != original.data:
+            raise LifecycleError("External backup verification failed.")
+        if check_project() != relative or _file(path, installer) != original or path.stat().st_nlink != 1:
+            raise LifecycleError("Project instructions changed after the preview.")
+        journal = transaction.prepare_transaction(root, {relative: remainder.decode("utf-8")}, {relative: "update"},
+            {relative: preview["original"]["sha256"]}, {relative: original.mode}, {relative: original.mode}, [])
+        transaction.apply_transaction(root, journal)
+    except (OSError, ValueError) as exc:
+        raise LifecycleError(f"{exc} Original backup: {backup}") from exc
+    return {"state": "pointer-detached", "dryRun": False, "instructionFile": relative, "backup": str(backup),
+            "guidance": "Only the reviewed block was removed. Review the remaining instructions, then configure the project.",
+            "nextCommand": ui.command(["harnex", "init", "--project", root])}
 
 
 @_serialized

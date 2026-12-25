@@ -2,6 +2,7 @@
 
 | Version | Plan | Manifest | Transaction | Main change or patch |
 | :---: | :---: | :---: | :---: | --- |
+| [`v0.37.0‑beta`](#harnex-v0370-beta) | Schema&nbsp;3 | Schema&nbsp;7 | Schema&nbsp;2 | Diagnose missing manifests, recover leftover instruction blocks and respect nested project boundaries |
 | [`v0.36.4‑beta`](#harnex-v0364-beta) | Schema&nbsp;3 | Schema&nbsp;7 | Schema&nbsp;2 | Consistent project diagnostics, guarded init/resume and complete platform release discovery |
 | [`v0.36.3‑beta`](#harnex-v0363-beta) | Schema&nbsp;3 | Schema&nbsp;7 | Schema&nbsp;2 | Skip reinstall choices for shared PATH registration without an installed tool |
 | [`v0.36.2‑beta`](#harnex-v0362-beta) | Schema&nbsp;3 | Schema&nbsp;7 | Schema&nbsp;2 | Migrate recognized pre-rename Graft settings without losing user choices or edits |
@@ -108,6 +109,17 @@
 | [`v0.2.1‑beta`](#harness-for-codex-v021-beta) | Schema&nbsp;1 | Schema&nbsp;2 | None | True no-op updates, complete action-map checks, CI and fixture dry-run corrections |
 | [`v0.2.0‑beta`](#harness-for-codex-v020-beta) | Schema&nbsp;1 | Schema&nbsp;2 | None | JSON proposal, no-write dry-run, guarded deterministic apply, instruction precedence |
 | [`v0.1.0‑beta`](#harness-for-codex-v010-beta) | Direct&nbsp;generation | Schema&nbsp;1 | None | Project-adaptive agents and skills, native Codex paths, initial ownership manifest |
+
+## HarnEX v0.37.0-beta
+
+- Detect leftover Harness markers when the project manifest is missing and explain the ownership conflict before configuration requests model work.
+- Offer an explicit recovery step that backs up the root instructions and preserves surrounding user text. Reconfigure the project to generate and validate the new harness.
+- Respect nested project boundaries and resolve directory aliases consistently when previewing, initializing and inspecting projects.
+- Reserve the transaction journal before staging on a shared project. Preserve external files that appear before application starts, even when their contents match the staged version.
+- Warn at Linux interactive launch and project switch when activation files remain without an ownership record. Keep pending setup validation after failed diagnostics.
+- Preserve Graft files edited during disable and exclude incomplete project installations from no-harness evaluation baselines.
+- Keep CLI errors visible on installation failure and skip malformed version tags during platform update checks.
+- Compare upgrades against the published v0.36.4-beta source.
 
 ## HarnEX v0.36.4-beta
 

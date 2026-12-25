@@ -75,15 +75,19 @@ class Observer:
             active['mixed'] = True
 
     def manager(self, thread):
+        """Reuse an evidence store only while the closest project still owns this directory."""
         folder = self.roots.get(thread)
         if folder is None:
             return None
-        if folder not in self.managers:
-            if len(self.managers) >= 512:
+        from harness_maintenance import find_root
+        root = find_root(folder)
+        if root is None:
+            self.managers.pop(folder, None)
+            return None
+        if folder not in self.managers or self.managers[folder].root != root:
+            if folder not in self.managers and len(self.managers) >= 512:
                 self.managers.pop(next(iter(self.managers)))
-            from harness_maintenance import find_root
-            root = find_root(folder)
-            self.managers[folder] = self.module.RoutingEvidence(root) if root else None
+            self.managers[folder] = self.module.RoutingEvidence(root)
         return self.managers[folder]
 
     def request(self, method, params):
@@ -188,7 +192,7 @@ class Observer:
                 self.active.pop(thread)
                 if active['mixed'] or turn.get('status') != 'completed':
                     return
-                if self.revision(active['manager']) != active['revision']:
+                if self.manager(thread) is not active['manager'] or self.revision(active['manager']) != active['revision']:
                     return
                 baseline, latest = active['baseline'], active['latest']
                 tokens = latest - baseline if baseline is not None and latest is not None and latest >= baseline else None

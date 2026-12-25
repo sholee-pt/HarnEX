@@ -69,6 +69,20 @@ class OperationsEvidenceTests(unittest.TestCase):
             value["last_assistant_message"] = response
         return value
 
+    def test_incomplete_nested_workspace_never_records_for_its_parent(self) -> None:
+        """Ignore hooks from an incomplete child and refuse operations on the parent."""
+        with tempfile.TemporaryDirectory() as directory:
+            parent = Path(directory)
+            root = self._workspace(parent)
+            child = root / "nested" / "src"
+            child.mkdir(parents=True)
+            (child.parent / "AGENTS.md").write_text("<!-- harness:begin -->\nUse $project-harness\n<!-- harness:end -->\n")
+            result = harness_ops.record_hook_event(self._hook(child, "UserPromptSubmit"), state_root=parent / "state")
+            self.assertFalse(result["recorded"])
+            with self.assertRaises(harness_ops.OperationsError):
+                harness_ops.audit(child, state_root=parent / "state")
+            self.assertFalse((parent / "state").exists())
+
     def test_each_user_turn_is_a_distinct_work_item_without_raw_content(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             parent = Path(directory)

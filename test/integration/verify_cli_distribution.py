@@ -111,6 +111,7 @@ def verify(artifact: Path) -> dict:
         assert run([executable, "--runtime", "codex", "--version"], env=env).strip() == version
         help_text = run([executable, "--help"], env=env)
         assert "init" in help_text and "--agent" not in help_text and "--runtime" not in help_text
+        assert "recover-pointer" in help_text and "--confirm DIGEST" in run([executable, "recover-pointer", "--help"], env=env)
         tool_before = snapshot(data)
         project_before = snapshot(project)
         reject([executable, "--agent", "claude", "status", "--project", project], "not implemented", env=env)
