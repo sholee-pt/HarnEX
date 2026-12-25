@@ -27,7 +27,7 @@ import harness_transaction  # noqa: E402
 
 class ReleaseConsistencyTests(unittest.TestCase):
     def test_release_metadata_is_consistent(self) -> None:
-        self.assertEqual(harness_metadata.HARNESS_VERSION, "0.38.0-beta")
+        self.assertEqual(harness_metadata.HARNESS_VERSION, "0.39.0-beta")
         self.assertEqual(harness_metadata.AUTHORING_CONTRACT_VERSION, 3)
         self.assertEqual(harness_metadata.ARTIFACT_CONTRACT_VERSION, 2)
         self.assertIn('9.11', harness_metadata.ARTIFACT_COMPATIBLE_GENERATOR_VERSIONS)
@@ -35,6 +35,8 @@ class ReleaseConsistencyTests(unittest.TestCase):
         self.assertIn('0.11.0-beta', harness_metadata.ARTIFACT_COMPATIBLE_GENERATOR_VERSIONS)
         self.assertIn('0.37.0-beta', harness_metadata.ARTIFACT_COMPATIBLE_GENERATOR_VERSIONS)
         self.assertIn('0.37.0-beta', harness_metadata.READABLE_EVALUATION_VERSIONS)
+        self.assertIn('0.38.0-beta', harness_metadata.ARTIFACT_COMPATIBLE_GENERATOR_VERSIONS)
+        self.assertIn('0.38.0-beta', harness_metadata.READABLE_EVALUATION_VERSIONS)
         self.assertNotIn('99.0.0-beta', harness_metadata.ARTIFACT_COMPATIBLE_GENERATOR_VERSIONS)
         self.assertIn('8.0', harness_metadata.READABLE_EVALUATION_VERSIONS)
         self.assertIn('8.1', harness_metadata.READABLE_EVALUATION_VERSIONS)

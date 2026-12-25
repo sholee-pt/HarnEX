@@ -1,8 +1,9 @@
 # Exact built Harness assets replace private release URLs; Miniforge downloads are real.
-param([Parameter(Mandatory=$true)][string]$Dist, [switch]$Cold, [string]$CondaExe, [string]$Evidence)
+param([Parameter(Mandatory=$true)][string]$Dist, [switch]$Cold, [string]$CondaExe, [string]$Evidence, [switch]$UpgradeFromPublic)
 $ErrorActionPreference = 'Stop'
 if ($env:OS -ne 'Windows_NT') { throw 'Windows integration check only.' }
 if ($Cold -and $env:GITHUB_ACTIONS -ne 'true') { throw 'The real registry/cold check requires a disposable GitHub Actions runner.' }
+if ($UpgradeFromPublic -and -not $Cold) { throw 'Public migration verification requires a disposable cold runner.' }
 $Dist = [IO.Path]::GetFullPath($Dist)
 $buildInfo = Get-Content -LiteralPath (Join-Path $Dist 'build.json') -Raw | ConvertFrom-Json
 if ([string]$buildInfo.version -notmatch '^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-beta)?\z') { throw 'Build version metadata is invalid.' }
@@ -33,18 +34,74 @@ $oldPath = $registry.GetValue('Path', $null, [Microsoft.Win32.RegistryValueOptio
 $oldKind = if ($null -ne $oldPath) { $registry.GetValueKind('Path') } else { $null }
 $machinePath = [Environment]::GetEnvironmentVariable('Path', 'Machine')
 $bootstrap = Join-Path $Dist 'install_harnex.ps1'
+$command = Join-Path $binary 'harnex.cmd'
+$legacy = Join-Path $base 'public-0364'
 $options = @{DataDir=$data; BinDir=$binary; AutoUpdate='off'; Existing='reuse'}
 if ($Cold) { $options.CondaHome = Join-Path $base 'miniforge' }
 else { $options.CondaExe = $CondaExe; $options.NoModifyPath = $true }
 function Invoke-WebRequest {
     param($Uri, $OutFile, [switch]$UseBasicParsing, $TimeoutSec)
     if ($Uri -like 'https://github.com/sholee-pt/HarnEX/releases/download/v*/*') {
-        $asset = Join-Path $Dist ([Uri]$Uri).Segments[-1]
+        $folder = if ($UpgradeFromPublic -and $Uri -like '*/v0.36.4-beta/*') { $legacy } else { $Dist }
+        $asset = Join-Path $folder ([Uri]$Uri).Segments[-1]
         if (-not (Test-Path -LiteralPath $asset -PathType Leaf)) { throw 'Unexpected Harness asset request.' }
         Copy-Item -LiteralPath $asset -Destination $OutFile
     } else {
         Microsoft.PowerShell.Utility\Invoke-WebRequest -UseBasicParsing -TimeoutSec $TimeoutSec -Uri $Uri -OutFile $OutFile
     }
+}
+# Install the released bytes and register its actual version-specific Codex package.
+function Install-PublicBaseline {
+    [void][IO.Directory]::CreateDirectory($legacy)
+    $assets = @{
+        'install_harnex.ps1' = '4cf92adbbd34dd64a244594f95afba0647e3daa3c24abcbb12b5c15cef4d9089'
+        'SHA256SUMS' = '1e060aba481782645024e73d75964a306a8a78a232c1f3608ef20e0a6a9560ec'
+        'harness-codex-0.36.4-beta-windows.zip' = 'a32af15ae58f68ad7d2f74f0d2618cae99138338204eaacbfd6f5305d80f9e72'
+        'harness-codex-ui-0.36.4-beta-windows-x86_64.tar.gz' = 'f4b4d56218acca56e22a8a588ed702fe1679c843bceb746e9ccc2ab80fa03b26'
+    }
+    foreach ($name in $assets.Keys) {
+        $destination = Join-Path $legacy $name
+        Microsoft.PowerShell.Utility\Invoke-WebRequest -UseBasicParsing -TimeoutSec 300 -Uri "https://github.com/sholee-pt/HarnEX/releases/download/v0.36.4-beta/$name" -OutFile $destination
+        if ((Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash -ine $assets[$name]) { throw "Published Windows baseline digest changed: $name" }
+    }
+    & ([scriptblock]::Create([IO.File]::ReadAllText((Join-Path $legacy 'install_harnex.ps1')))) @options
+    $installed = Get-Content -LiteralPath (Join-Path $data 'active.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($installed.version -cne '0.36.4-beta' -or $installed.auto_update -cne 'off') { throw 'Published Windows baseline installation failed.' }
+    $source = Join-Path $data ('releases\' + $installed.releaseId)
+    $native = Join-Path $legacy 'harness-codex-ui-0.36.4-beta-windows-x86_64.tar.gz'
+    $prepare = "import sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); from harness_cli.codex_integration import install; install(Path(sys.argv[2]), Path(sys.argv[1]), archive=Path(sys.argv[3]), mode='auto')"
+    & $installed.python -B -c $prepare $source $data $native
+    if ($LASTEXITCODE -ne 0) { throw 'Previous Windows integration registration failed.' }
+    & $command init --project $legacyProject --install-only
+    if ($LASTEXITCODE -ne 0) { throw 'Previous Windows project setup failed.' }
+    [IO.File]::WriteAllText($sentinel, 'preserve user bytes')
+}
+# Compare the entire project before and after migration, including user instructions.
+function Get-BaselineState {
+    return @(Get-ChildItem -LiteralPath $legacyProject -Force -Recurse -File | Sort-Object FullName | ForEach-Object {
+        $_.FullName + ':' + (Get-FileHash -LiteralPath $_.FullName).Hash
+    }) -join '|'
+}
+# Read the real persistent PATH values in a new shell without installer process overrides.
+function Test-RegisteredCommand([string]$Name, [string]$Expected, [string]$Version) {
+    $probe = @'
+$ErrorActionPreference = 'Stop'
+$env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
+if ((Get-Command $env:HARNESS_VERIFY_COMMAND).Source -ine $env:HARNESS_VERIFY_PATH) { throw 'Unexpected command resolution.' }
+& $env:HARNESS_VERIFY_COMMAND --version
+exit $LASTEXITCODE
+'@
+    $previousCommand = $env:HARNESS_VERIFY_COMMAND
+    $previousPath = $env:HARNESS_VERIFY_PATH
+    try {
+        $env:HARNESS_VERIFY_COMMAND = $Name
+        $env:HARNESS_VERIFY_PATH = $Expected
+        $child = & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command $probe
+    } finally {
+        $env:HARNESS_VERIFY_COMMAND = $previousCommand
+        $env:HARNESS_VERIFY_PATH = $previousPath
+    }
+    if ($LASTEXITCODE -ne 0 -or ($child -join [Environment]::NewLine).Trim() -cne $Version) { throw "Fresh PowerShell command failed: $Name" }
 }
 function Get-ToolState {
     $result = @{}
@@ -60,6 +117,17 @@ try {
         $env:CODEX_HOME = Join-Path $base 'codex home'
         [void][IO.Directory]::CreateDirectory($env:CODEX_HOME)
         if (-not $Evidence) { $Evidence = Join-Path $base 'windows-official-relay.json' }
+        if ($UpgradeFromPublic) {
+            $legacyProject = Join-Path $base 'previous project'
+            [void][IO.Directory]::CreateDirectory($legacyProject)
+            [IO.File]::WriteAllText((Join-Path $legacyProject 'AGENTS.md'), 'Retain these project instructions.')
+            $sentinel = Join-Path $options.CondaHome 'user-file-preserve.txt'
+            Install-PublicBaseline
+            $previousProject = Get-BaselineState
+            $previousPath = (Get-Content -LiteralPath (Join-Path $data 'codex-integration.json') -Raw -Encoding UTF8 | ConvertFrom-Json).directory
+            $previousReceipt = (Get-FileHash -LiteralPath (Join-Path $data 'runtime.json')).Hash
+            $options.AutoUpdate = 'check'
+        }
     }
     & ([scriptblock]::Create([IO.File]::ReadAllText($bootstrap))) @options
     foreach ($file in $externalConda.Keys) {
@@ -68,7 +136,6 @@ try {
             throw 'Cold installation changed an existing Conda environment.'
         }
     }
-    $command = Join-Path $binary 'harnex.cmd'
     $version = & $command --version
     if ($LASTEXITCODE -ne 0 -or ($version -join [Environment]::NewLine).Trim() -cne $expectedVersion) { throw 'Installed Windows command version failed.' }
     & $command --help
@@ -84,20 +151,26 @@ try {
         if ((Get-Command harnex).Source -ine $command) { throw 'Current PowerShell command discovery failed.' }
         if (@($registered -split ';' | Where-Object { $_ -ieq $codexBin }).Count -ne 1) { throw 'Codex PATH entry missing or duplicated.' }
         if ((Get-Command codex).Source -ine $codexCommand) { throw 'Current PowerShell official Codex discovery failed.' }
-        $env:Path = "$codexBin;$binary;$env:SystemRoot\System32;$env:SystemRoot"
-        $child = & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -Command 'harnex --version'
-        if ($LASTEXITCODE -ne 0 -or ($child -join [Environment]::NewLine).Trim() -cne $expectedVersion) { throw 'Fresh PowerShell command failed.' }
+        Test-RegisteredCommand 'harnex' $command $expectedVersion
         $python = Join-Path $options.CondaHome 'envs\harness\python.exe'
         $active = Get-Content -LiteralPath (Join-Path $data 'active.json') -Raw | ConvertFrom-Json
         $releaseRoot = Join-Path $data ('releases\' + $active.releaseId)
         & $python -B (Join-Path $PSScriptRoot 'verify_windows_relay.py') --data $data --output $Evidence
         if ($LASTEXITCODE -ne 0) { throw 'Official Windows Codex and Auto relay check failed.' }
         $official = Get-Content -LiteralPath $Evidence -Raw | ConvertFrom-Json
-        $childCodex = & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -Command 'codex --version'
-        if ($LASTEXITCODE -ne 0 -or ($childCodex -join '').Trim() -cne ('codex-cli ' + $official.codex)) { throw 'Fresh PowerShell Codex command failed.' }
+        Test-RegisteredCommand 'codex' $codexCommand ('codex-cli ' + $official.codex)
+        if ($UpgradeFromPublic) {
+            $integration = Get-Content -LiteralPath (Join-Path $data 'codex-integration.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+            if ($active.auto_update -cne 'off' -or $integration.schema -ne 2 -or $integration.mode -cne 'auto' -or
+                ($registered -split ';') -contains $previousPath -or (Get-BaselineState) -cne $previousProject -or
+                (Get-FileHash -LiteralPath (Join-Path $data 'runtime.json')).Hash -cne $previousReceipt) { throw 'Migration changed the previous settings or project.' }
+        }
         # No system/Conda Git on PATH: validate the bundled Git fallback in a real child.
+        $withCommands = $env:Path
+        $env:Path = "$env:SystemRoot\System32;$env:SystemRoot"
         $probe = "import sys; sys.path.insert(0, sys.argv[1]); from harness_cli.distribution import _git; print(_git(['--version'], timeout=15).stdout.decode())"
         & $python -B -c $probe $releaseRoot
+        $env:Path = $withCommands
         if ($LASTEXITCODE -ne 0) { throw 'Bundled Git fallback failed.' }
     } elseif ($registered -cne $oldPath -or (Test-Path -LiteralPath $codexCommand)) { throw '-NoModifyPath changed PATH or registered Codex.' }
     $before = Get-ToolState
@@ -171,24 +244,34 @@ raise SystemExit(result.returncode)
     if ($projectAfter -cne $projectBefore) { throw 'Uninstall changed the project.' }
     if ($Cold) {
         $cleanupDeadline = [DateTime]::UtcNow.AddMinutes(5)
-        while ((Test-Path -LiteralPath $options.CondaHome) -and [DateTime]::UtcNow -lt $cleanupDeadline) { Start-Sleep -Seconds 2 }
-        if (Test-Path -LiteralPath $options.CondaHome) {
+        $cleanupTarget = if ($UpgradeFromPublic) { $python } else { $options.CondaHome }
+        while ((Test-Path -LiteralPath $cleanupTarget) -and [DateTime]::UtcNow -lt $cleanupDeadline) { Start-Sleep -Seconds 2 }
+        if (Test-Path -LiteralPath $cleanupTarget) {
             Get-ChildItem -LiteralPath $options.CondaHome -Recurse -File | Select-Object -First 20 FullName | Out-Host
             Get-ChildItem -Path ([IO.Path]::GetTempPath() + 'harness-codex-cleanup-*\error.txt') -ErrorAction SilentlyContinue | Get-Content | Out-Host
             throw 'Owned Windows runtime cleanup did not complete.'
+        }
+        if ($UpgradeFromPublic -and ((Get-BaselineState) -cne $previousProject -or [IO.File]::ReadAllText($sentinel) -cne 'preserve user bytes')) {
+            throw 'Migration uninstall modified user files.'
         }
     }
     foreach ($file in $externalConda.Keys) {
         if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -cne $externalConda[$file]) { throw 'Uninstall changed pre-existing Conda files.' }
     }
     if (@($registry.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames) -split ';' | Where-Object { $_ -ieq $binary -or $_ -ieq $codexBin }).Count) { throw 'Uninstall left a dedicated bin directory in user PATH.' }
-    @{verified=$true; platform='Windows'; powershell=$PSVersionTable.PSVersion.ToString(); cold=[bool]$Cold;
+    $summary = @{verified=$true; platform='Windows'; powershell=$PSVersionTable.PSVersion.ToString(); cold=[bool]$Cold;
+      publicBaseline=$(if ($UpgradeFromPublic) { '0.36.4-beta' } else { $null }); existingReuseMigration=[bool]$UpgradeFromPublic;
+      previousProjectAndSettingsPreserved=[bool]$UpgradeFromPublic; freshRegisteredShell=[bool]$Cold;
       harnessTransport='exact local release assets'; miniforgeTransport=$(if ($Cold) {'real official HTTPS download'} else {'existing Conda'});
       version=$version; repeatBytesAndMtime=$true; callerEnvironmentPreserved=$true; projectDryRun=$true;
       realUserPathTest=[bool]$Cold; installedCliUninstall=$true; uninstallTerminalDetection='adapted for noninteractive CI';
       uninstallConfirmationTransport='Python subprocess byte pipe; input() answer observed unchanged';
-      uninstallKeptProjectAndReusedConda=$true; ownedRuntimeRemoved=[bool]$Cold; existingCondaFilesPreserved=$externalConda.Count;
-      nativeCodexExecuted=[bool]$Cold; officialAutoRelay=[bool]$Cold; modelTurn=$false; evidenceDirectory=$base} | ConvertTo-Json
+      uninstallKeptProjectAndReusedConda=$true; ownedRuntimeRemoved=($Cold -and -not $UpgradeFromPublic); existingCondaFilesPreserved=$externalConda.Count;
+      nativeCodexExecuted=[bool]$Cold; officialAutoRelay=[bool]$Cold; modelTurn=$false}
+    if ($Evidence) {
+        $summary | ConvertTo-Json | Set-Content -LiteralPath ([IO.Path]::ChangeExtension($Evidence, '.install.json')) -Encoding UTF8
+    }
+    $summary | ConvertTo-Json
 } finally {
     if ($Cold) {
         if ($null -eq $oldPath) { $registry.DeleteValue('Path', $false) } else { $registry.SetValue('Path', $oldPath, $oldKind) }

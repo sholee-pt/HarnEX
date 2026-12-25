@@ -23,6 +23,9 @@ class WindowsReleaseTests(unittest.TestCase):
         self.published.mkdir()
         self.commit = 'b' * 40
         bootstraps = {name: (ROOT / 'installer' / name).read_bytes() for name in ('install_harnex.sh', 'install_harnex.ps1')}
+        source = mock.patch.object(release, 'collect_source', return_value=(VERSION, self.commit, {'harness.py': b'fixture'}, bootstraps))
+        self.source = source.start()
+        self.addCleanup(source.stop)
         self.incoming = write_artifacts(self.dist, VERSION, self.commit, {'harness.py': b'fixture'}, bootstraps, platform='both')
         self.original = {key: value for key, value in self.incoming.items() if not key.startswith('windows')}
         self.linux_native = f'harness-codex-ui-{VERSION}-linux-x86_64.tar.gz'
@@ -88,7 +91,8 @@ class WindowsReleaseTests(unittest.TestCase):
 
     def test_official_windows_supplement_publishes_only_zip_and_installer(self):
         """Require the same Linux source and allow idempotent publication without a patched UI."""
-        version = '0.38.0-beta'
+        version = '0.39.0-beta'
+        self.source.return_value = (version, *self.source.return_value[1:])
         dist = self.root / 'official'
         bootstraps = {name: (ROOT / 'installer' / name).read_bytes() for name in ('install_harnex.sh', 'install_harnex.ps1')}
         incoming = write_artifacts(dist, version, self.commit, {'harness.py': b'fixture'}, bootstraps, platform='both')
@@ -98,7 +102,7 @@ class WindowsReleaseTests(unittest.TestCase):
         self.save_original()
         self.save_sums()
         merged, sums, additions = release.prepare(dist, self.published, self.commit)
-        self.assertEqual(set(additions), {'install_harnex.ps1', 'harness-codex-0.38.0-beta-windows.zip'})
+        self.assertEqual(set(additions), {'install_harnex.ps1', 'harness-codex-0.39.0-beta-windows.zip'})
         self.assertNotIn('nativeUi', merged)
         self.assertEqual(merged['platforms'], ['linux', 'windows'])
         self.assertEqual(len(sums), 4)
@@ -113,19 +117,21 @@ class WindowsReleaseTests(unittest.TestCase):
 
     def test_interrupted_metadata_upload_keeps_windows_undiscoverable_until_retry(self):
         """Expose the Windows installer only after the checksums are published."""
-        version = '0.38.0-beta'
+        version = '0.39.0-beta'
+        self.source.return_value = (version, *self.source.return_value[1:])
         bootstrap = 'install_harnex.ps1'
         bootstraps = {name: (ROOT / 'installer' / name).read_bytes() for name in ('install_harnex.sh', bootstrap)}
         dist = self.root / 'official'
         write_artifacts(dist, version, self.commit, {'harness.py': b'fixture'}, bootstraps, platform='both')
         remote = self.root / 'linux'
         write_artifacts(remote, version, self.commit, {'harness.py': b'fixture'}, bootstraps, platform='linux')
+        linux = {item.name: item.read_bytes() for item in remote.iterdir()}
         uploads = []
 
         def gh(arguments, **kwargs):
             """Simulate a failed checksum upload followed by an idempotent retry."""
-            if arguments[1:3] == ['release', 'view']:
-                return json.dumps({'isDraft': False, 'assets': [{'name': p.name} for p in remote.iterdir()], 'body': ''})
+            if arguments[1] == 'api' and '/releases/tags/' in arguments[2]:
+                return json.dumps({'draft': False, 'assets': [{'name': p.name, 'state': 'uploaded'} for p in remote.iterdir()], 'body': ''})
             if arguments[1] == 'api':
                 return json.dumps({'object': {'type': 'commit', 'sha': self.commit}})
             if arguments[2] == 'download':
@@ -135,27 +141,62 @@ class WindowsReleaseTests(unittest.TestCase):
                         shutil.copyfile(remote / arguments[i + 1], target / arguments[i + 1])
             elif arguments[2] == 'upload':
                 asset = Path(arguments[4])
-                if asset.name == 'SHA256SUMS' and interrupt:
+                self.assertNotIn('--clobber', arguments)
+                self.assertFalse((remote / asset.name).exists())
+                if asset.name == interrupt:
                     raise OSError('interrupted upload')
                 shutil.copyfile(asset, remote / asset.name)
                 uploads.append(asset.name)
             return ''
 
-        interrupt = True
+        order = [f'harness-codex-{version}-windows.zip', 'build-windows.json', 'SHA256SUMS-windows', bootstrap]
         with mock.patch.object(release.subprocess, 'check_output', side_effect=gh):
-            with self.assertRaisesRegex(OSError, 'interrupted upload'):
-                release.publish(dist, self.commit, 'sholee-pt/HarnEX')
-            self.assertFalse((remote / bootstrap).exists())
-            interrupt = False
+            for interrupt in order:
+                with self.assertRaisesRegex(OSError, 'interrupted upload'):
+                    release.publish(dist, self.commit, 'sholee-pt/HarnEX')
+                self.assertFalse((remote / bootstrap).exists())
+                self.assertEqual({name: (remote / name).read_bytes() for name in linux}, linux)
+            interrupt = None
             release.publish(dist, self.commit, 'sholee-pt/HarnEX')
-        self.assertEqual(uploads, [f'harness-codex-{version}-windows.zip', 'build.json', 'SHA256SUMS', bootstrap])
+            release.publish(dist, self.commit, 'sholee-pt/HarnEX')
+            (remote / 'build-windows.json').write_text('changed')
+            with self.assertRaisesRegex(ValueError, 'Existing Windows asset differs'):
+                release.publish(dist, self.commit, 'sholee-pt/HarnEX')
+        self.assertEqual(uploads, order)
+        self.assertEqual({name: (remote / name).read_bytes() for name in linux}, linux)
+        self.assertEqual(set(release.checksums(remote / 'SHA256SUMS-windows')), {order[0], bootstrap})
+
+    def test_bootstrap_drift_is_refused_even_if_both_output_hashes_match(self):
+        """Reject a locally rehashed installer that differs from the selected source."""
+        installer = self.dist / 'install_harnex.ps1'
+        installer.write_bytes(installer.read_bytes() + b'\n')
+        self.incoming['windowsBootstrapSha256'] = release.digest(installer)
+        (self.dist / 'build.json').write_text(json.dumps(self.incoming))
+        sums = release.checksums(self.dist / 'SHA256SUMS')
+        sums[installer.name] = self.incoming['windowsBootstrapSha256']
+        (self.dist / 'SHA256SUMS').write_text(''.join(f'{value}  {name}\n' for name, value in sums.items()))
+        with self.assertRaisesRegex(ValueError, 'immutable source checkout'):
+            release.prepare(self.dist, self.published, self.commit)
+
+    def test_only_an_empty_failed_upload_can_be_retried_by_identity(self):
+        """Guard against a retry removing a completed or concurrently changed upload."""
+        endpoint = 'repos/sholee-pt/HarnEX'
+        item = {'name': 'SHA256SUMS-windows', 'id': 73, 'state': 'starter', 'size': 0}
+        for changes in ({'size': 1}, {'name': 'SHA256SUMS'}, {'state': 'uploaded'}, {'id': 74}):
+            gh = mock.Mock(return_value=json.dumps({**item, **changes}))
+            with self.assertRaisesRegex(ValueError, 'changed during recovery'):
+                release._retry_empty_upload(gh, endpoint, item)
+            gh.assert_called_once_with('api', endpoint + '/releases/assets/73')
+        gh = mock.Mock(return_value=json.dumps(item))
+        release._retry_empty_upload(gh, endpoint, item)
+        self.assertEqual(gh.call_args.args, ('api', '--method', 'DELETE', endpoint + '/releases/assets/73'))
 
     def test_missing_published_linux_archive_cannot_start_a_windows_upload(self):
         """Remote Linux asset availability is checked before publishing the Windows supplement."""
         def gh(arguments, **kwargs):
             """Simulate valid metadata left behind after the Linux archive disappeared."""
-            if arguments[1:3] == ['release', 'view']:
-                return json.dumps({'isDraft': False, 'assets': [], 'body': ''})
+            if arguments[1] == 'api' and '/releases/tags/' in arguments[2]:
+                return json.dumps({'draft': False, 'assets': [], 'body': ''})
             if arguments[1] == 'api':
                 return json.dumps({'object': {'type': 'commit', 'sha': self.commit}})
             self.assertEqual(arguments[1:3], ['release', 'download'])
@@ -178,6 +219,20 @@ class WindowsReleaseTests(unittest.TestCase):
         name = f'harness-codex-{VERSION}-windows.zip'
         with zipfile.ZipFile(self.dist / name, 'w') as target:
             target.writestr(f'harness-codex-{VERSION}/harness.py', b'changed')
+        self.assert_rehashed_archive_rejected(name)
+
+    def test_matching_zip_bytes_in_a_symlink_entry_are_refused(self):
+        """A byte match cannot establish that a link is a regular source file."""
+        name = f'harness-codex-{VERSION}-windows.zip'
+        with zipfile.ZipFile(self.dist / name, 'w') as target:
+            item = zipfile.ZipInfo(f'harness-codex-{VERSION}/harness.py')
+            item.create_system = 3
+            item.external_attr = 0o120777 << 16
+            target.writestr(item, b'fixture', compress_type=zipfile.ZIP_DEFLATED)
+        self.assert_rehashed_archive_rejected(name)
+
+    def assert_rehashed_archive_rejected(self, name):
+        """Check archive contents even when every supplied checksum was updated."""
         self.incoming['windowsSha256'] = release.digest(self.dist / name)
         (self.dist / 'build.json').write_text(json.dumps(self.incoming))
         sums = release.checksums(self.dist / 'SHA256SUMS')
@@ -187,7 +242,7 @@ class WindowsReleaseTests(unittest.TestCase):
             release.prepare(self.dist, self.published, self.commit)
 
     def test_mismatched_tag_cannot_start_remote_uploads(self):
-        responses = [json.dumps({'isDraft': False, 'assets': [], 'body': ''}),
+        responses = [json.dumps({'draft': False, 'assets': [], 'body': ''}),
                      json.dumps({'object': {'type': 'commit', 'sha': 'f' * 40}})]
         with mock.patch.object(release.subprocess, 'check_output', side_effect=responses) as gh:
             with self.assertRaisesRegex(ValueError, 'Release tag'):
@@ -207,6 +262,8 @@ class WindowsReleaseTests(unittest.TestCase):
             self.assertNotIn('\n  ' + trigger, workflow)
         self.assertIn('\n  workflow_dispatch:', workflow)
         self.assertIn('verify_windows_install.ps1', workflow)
+        self.assertIn('-UpgradeFromPublic', workflow)
+        self.assertIn('windows-public-migration.json', workflow)
         self.assertIn('windows-official-relay.json', workflow)
         self.assertNotIn('cargo build', workflow)
         self.assertNotIn('build/native_ui/', workflow)

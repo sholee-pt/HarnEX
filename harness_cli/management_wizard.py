@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 
 from .paths import project_root, project_target
+from .management_relay import check_target, target_identity
 from . import presentation as ui
 
 
@@ -206,6 +207,7 @@ async def configure(controls, thread, turn, root, command):
             raw_arguments = briefs[str(target)] = [brief_kind, value]
             stage = 'confirm'
         if stage == 'confirm':
+            identity = target_identity(target)
             try:
                 _, arguments = goal_arguments(target, raw_arguments)
             except (OSError, ValueError) as exc:
@@ -225,27 +227,27 @@ async def configure(controls, thread, turn, root, command):
                 brief_kind = raw_arguments[0] if raw_arguments else '--goal'
                 stage = 'description' if raw_arguments else 'brief'
                 continue
-            if project_target(target) != target:
-                raise ValueError('Project location changed. Select it again before configuration.')
+            check_target(target, identity)
             if moving:
                 action = {'action': 'configure', 'root': str(target), 'command': selected_command, 'arguments': arguments}
-                if not await controls.queue(thread, turn, action):
+                if not await controls.queue(thread, turn, action, target=identity):
                     return 'Existing reservation retained.\n' + controls.queued_action()
                 return 'Project configuration queued. Finish active work, then use /quit. The target opens with its own instructions and permissions; no source conversation is copied.'
-            return {'configuration': (target, selected_command, arguments)}
+            return {'configuration': (target, selected_command, arguments), 'target': identity}
 
 
 async def tools(controls, thread, turn, root, command):
     path, name, stage = None, None, 'menu'
     while True:
         if command == 'jev':
+            identity = target_identity(root)
             choice = await controls.choose(thread, turn, context(controls, root) + '\nJev retrieval advice',
                 [('Status', 'Inspect settings without an API call'), ('Enable shadow advice', 'Keep suggestions observational'), ('Disable', 'Turn off project advice'),
                  ('Login', 'Open private terminal login after /quit; never enter keys in chat'), ('Logout', 'Remove the saved key through terminal confirmation after /quit'), ('Back', 'Return to the parent menu')])
             if choice == 'Back':
                 return None
             if choice in {'Login', 'Logout'}:
-                if not await controls.queue(thread, turn, {'action': 'jev', 'operation': choice.lower(), 'root': str(root)}):
+                if not await controls.queue(thread, turn, {'action': 'jev', 'operation': choice.lower(), 'root': str(root)}, target=identity):
                     return 'Existing reservation retained.\n' + controls.queued_action()
                 return 'Private Jev ' + choice.lower() + ' queued. Use /quit when ready; HarnEX will open its terminal flow automatically. Never paste credentials in chat.'
             return await controls.cli(root, ['jev', {'Status': 'status', 'Enable shadow advice': 'enable', 'Disable': 'disable'}[choice]])
@@ -337,6 +339,7 @@ async def switch(controls, thread, turn, root, arguments):
             stage = 'confirm'
         if target == root:
             return 'This project is already selected. Describe the new task normally; another agent or regeneration is not required.'
+        identity = target_identity(target)
         choice = await controls.choose(thread, turn, 'Open ' + ui.clean(target) + ' after this screen closes?',
             [('Resume picker', 'Choose a saved conversation in the target project'), ('New conversation', 'Start with the target project instructions'), ('Back', 'Return to project selection')])
         if choice == 'Back':
@@ -344,7 +347,7 @@ async def switch(controls, thread, turn, root, arguments):
                 return None
             stage = 'path' if path is not None else 'project'
             continue
-        if not await controls.queue(thread, turn, {'action': 'switch', 'root': str(target), 'resume': choice == 'Resume picker'}):
+        if not await controls.queue(thread, turn, {'action': 'switch', 'root': str(target), 'resume': choice == 'Resume picker'}, target=identity):
             return 'Existing reservation retained.\n' + controls.queued_action()
         return ('Project switch queued. Finish any active agents or background work, then use /quit. '
                 'Codex will open the selected project in this terminal; this conversation remains saved. '

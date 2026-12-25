@@ -63,6 +63,16 @@ class CheckpointTests(unittest.TestCase):
         self.assertEqual(checkpoint.read_json(self.store / 'checkpoint.json')['runs'][checkpoint.digest('first')], old)
         self.assertEqual((self.root / 'alpha.out').stat().st_mtime_ns, before)
 
+    def test_quiesce_cannot_claim_an_unstarted_task(self):
+        """Reject observations until start has assigned a real attempt ID."""
+        before = (self.store / 'checkpoint.json').read_bytes()
+        for action in ('record', 'quiesce'):
+            for token in (None, 'stale-attempt'):
+                with self.assertRaisesRegex(ValueError, 'current --attempt'):
+                    self.call(action, task='alpha', observed='stop-requested', attempt=token)
+        self.assertEqual((self.store / 'checkpoint.json').read_bytes(), before)
+        self.assertEqual(self.call('start', task='alpha')['status'], 'running')
+
     def test_stale_attempt_reports_cannot_release_current_writer(self):
         first = self.call('start', task='alpha')['attemptId']
         self.call('quiesce', task='alpha', observed='stopped', attempt=first)

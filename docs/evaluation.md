@@ -98,7 +98,18 @@ Inventory Schema 5 reports the selected workspace kind, bounded scan coverage, C
 
 `evaluate_topology.py` validates only the persistent topology contract and reports `evidenceValidated: false`. It does not replace the evidence, ownership, and no-write checks performed by `harness_apply.py --dry-run`.
 
-Use `--recover` only when status or a failed apply reports a pending journal. Use `--inspect-transaction` before maintenance. `--clean-orphaned-transaction` is restricted to the reserved staging directory when no journal exists; it never replaces recovery for a valid journal. Recovery first verifies that interrupted outputs were not edited externally and refuses destructive cleanup when their hashes are unknown.
+Use `--recover` only when status or a failed apply reports a pending journal.
+Use `--inspect-transaction` before maintenance. `--clean-orphaned-transaction`
+removes only empty staging directories when no journal exists. Preserve any
+remaining files for manual review. A phase snapshot requires a new output
+path separate from its inputs. Use `--replace-snapshot` only for an existing
+validated phase snapshot.
+
+On Windows the installed `harnex helper harness_eval` can select the verified
+native Codex executable for live capture. Set `--codex-binary` to the full
+path of a native `codex.exe` to pin a specific executable. The preflight and
+capture use the same path. Batch launchers are rejected to avoid shell
+expansion of evaluation arguments.
 
 If Windows Conda raises `UnicodeEncodeError` while forwarding a child-process error, inspect transaction status before retrying and rerun the diagnostic with `conda run --no-capture-output -n harness python ...`. This keeps the required environment while exposing the original HarnEX result.
 

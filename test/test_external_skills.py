@@ -54,6 +54,36 @@ class ExternalSkillTests(unittest.TestCase):
         with self.assertRaises(harness_frontmatter.FrontmatterError):
             harness_frontmatter.parse((target / 'SKILL.md').read_text())
 
+    def test_reserved_metadata_and_license_aliases_are_never_imported(self):
+        """Preserve bundled notices and reject metadata aliases even on Linux."""
+        notice = self.base / 'LICENSE'
+        notice.write_bytes(b'additional terms')
+        existing = self.source / 'upstream-license.txt'
+        existing.write_bytes(b'original notice')
+        for preview in (True, False):
+            with self.assertRaisesRegex(ValueError, 'UPSTREAM-LICENSE'):
+                external.add(self.root, self.source, license_file=notice, dry_run=preview)
+        self.assertEqual(existing.read_bytes(), b'original notice')
+        for name in ('.GiT', '.SVN', '.Hg', external.RECEIPT.upper()):
+            alias = self.source / name
+            alias.mkdir()
+            with self.assertRaises(ValueError):
+                external.add(self.root, self.source)
+            alias.rmdir()
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_copy_is_checked_against_source_before_a_receipt_is_created(self):
+        """Never bless an unexpected post-copy change with a new receipt."""
+        original = external._files
+        def edit_stage(folder):
+            """Simulate a concurrent edit after the source was copied."""
+            if folder != self.source:
+                (folder / 'SKILL.md').write_text('changed')
+            return original(folder)
+        with mock.patch.object(external, '_files', side_effect=edit_stage), self.assertRaises(ValueError):
+            external.add(self.root, self.source)
+        self.assertFalse((self.root / '.agents/skills/sample-analysis').exists())
+
     def test_existing_skill_and_case_collision_are_preserved(self):
         target = self.root / '.agents/skills/SAMPLE-ANALYSIS'
         target.mkdir(parents=True)

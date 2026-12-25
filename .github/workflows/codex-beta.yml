@@ -74,7 +74,11 @@ jobs:
         shell: bash -el {0}
         env:
           DO_NOT_TRACK: '1'
-        run: conda run --no-capture-output -n harness python -B test/integration/verify_graft_retrieval.py
+        run: conda run --no-capture-output -n harness python -B test/integration/verify_graft_retrieval.py --output "${RUNNER_TEMP}/graft-verification.json"
+
+      - name: Measure offline status on synthetic projects
+        shell: bash -el {0}
+        run: conda run -n harness python -B test/integration/measure_startup.py --output "${RUNNER_TEMP}/linux-startup.json"
 
       - name: Cross-check blocked work and selective checkpoint resume
         shell: bash -el {0}
@@ -86,7 +90,7 @@ jobs:
           conda run -n harness python -m pip install -r test/requirements-validation.txt
           conda run -n harness python test/integration/frontmatter_differential.py --seed 20260905 --count 11000 --output "${RUNNER_TEMP}/frontmatter-report.json"
 
-      - name: Cross-check the previous version v0.36.4-beta update to v0.38.0-beta
+      - name: Cross-check the previous version v0.36.4-beta update to v0.39.0-beta
         shell: bash -el {0}
         run: |
           baseline_root="${RUNNER_TEMP}/harness-baselines"
@@ -141,7 +145,7 @@ jobs:
       - name: Verify the real Linux bootstrap and installed command
         if: runner.os == 'Linux'
         shell: bash -el {0}
-        run: conda run -n harness python test/integration/verify_cli_distribution.py --archive "${RUNNER_TEMP}/harness-dist/harness-codex-0.38.0-beta-linux.tar.gz"
+        run: conda run -n harness python test/integration/verify_cli_distribution.py --archive "${RUNNER_TEMP}/harness-dist/harness-codex-0.39.0-beta-linux.tar.gz"
 
       - name: Verify public pipeline and cold environment setup
         if: runner.os == 'Linux'
@@ -155,7 +159,19 @@ jobs:
         run: |
           bash installer/install.sh --data-dir "${RUNNER_TEMP}/source-install/data" --bin-dir "${RUNNER_TEMP}/source-install/bin" --auto-update off --no-modify-path
           "${RUNNER_TEMP}/source-install/bin/harnex" --version
-          conda run -n harness python -B -c 'import json, os, pathlib; state=json.loads((pathlib.Path(os.environ["RUNNER_TEMP"])/"source-install/data/active.json").read_text()); assert state["commit"]==os.environ["GITHUB_SHA"], state; assert state["version"]=="0.38.0-beta"; print("Source installer retained the exact checked-out commit.")'
+          conda run -n harness python -B -c 'import json, os, pathlib; state=json.loads((pathlib.Path(os.environ["RUNNER_TEMP"])/"source-install/data/active.json").read_text()); assert state["commit"]==os.environ["GITHUB_SHA"], state; assert state["version"]=="0.39.0-beta"; print("Source installer retained the exact checked-out commit.")'
+
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: linux-verification-evidence
+          retention-days: 7
+          path: |
+            ${{ runner.temp }}/linux-startup.json
+            ${{ runner.temp }}/graft-verification.json
+            ${{ runner.temp }}/cli-upgrade-v0364.json
+            ${{ runner.temp }}/installer-permissions.json
+            ${{ runner.temp }}/checkpoint-resume/verification.json
 
       - name: Verify the checkout remains clean
         shell: bash -el {0}
@@ -164,7 +180,7 @@ jobs:
           test -z "$(git status --porcelain=v1 --untracked-files=all)"
 
   native-release:
-    if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/v0.38.0-beta'
+    if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/v0.39.0-beta'
     needs: verify
     name: Official Codex compatibility
     runs-on: ubuntu-latest
@@ -196,7 +212,7 @@ jobs:
             ${{ runner.temp }}/official-relay-evidence/**/*.ansi
 
   release:
-    if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/v0.38.0-beta'
+    if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/v0.39.0-beta'
     needs: [verify, native-release]
     runs-on: ubuntu-latest
     permissions:
@@ -217,9 +233,9 @@ jobs:
         shell: bash -el {0}
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: v0.38.0-beta
+          RELEASE_TAG: v0.39.0-beta
         run: |
-          test "$GITHUB_REF_NAME" = "v0.38.0-beta"
+          test "$GITHUB_REF_NAME" = "v0.39.0-beta"
           conda run -n harness python build/release_notes.py --output "${RUNNER_TEMP}/release-body.md"
           conda run -n harness python -B build/release_publish.py --dist "${RUNNER_TEMP}/harness-dist" --commit "$GITHUB_SHA" --tag "$RELEASE_TAG" --notes "${RUNNER_TEMP}/release-body.md" --repository "$GITHUB_REPOSITORY"
 

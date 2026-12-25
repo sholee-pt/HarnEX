@@ -129,7 +129,8 @@ def compatible(binary, args, *, progress=None):
     from .configuration import Server
     dependency()
     result = subprocess.run([str(binary), '--help'], capture_output=True, text=True, timeout=10, check=True)
-    if '--remote' not in result.stdout or '--remote-auth-token-env' not in result.stdout:
+    advertised = set(re.findall(r'(?<![\w-])--[\w-]+(?=[\s=,]|$)', result.stdout))
+    if not {'--remote', '--remote-auth-token-env'} <= advertised:
         raise ValueError('This Codex does not advertise an authenticated remote app-server connection')
     server = Server([str(binary), *server_arguments(args)], working_directory(args),
                     progress or Progress('Checking Auto compatibility', compact=True))
@@ -137,7 +138,7 @@ def compatible(binary, args, *, progress=None):
         server.initialize(timeout=10)
         from .session_settings import model_catalog
         policy = Policy()
-        policy.model_list({'data': model_catalog(server, time.monotonic() + 10), 'nextCursor': None})
+        policy.model_list({'data': model_catalog(server, time.monotonic() + 10, include_hidden=True), 'nextCursor': None})
         if not policy.catalog:
             raise ValueError('No visible Codex models are available')
     finally:

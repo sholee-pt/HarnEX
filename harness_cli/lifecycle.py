@@ -365,19 +365,19 @@ def _plan(root: Path, include_generator: bool, helpers) -> tuple[dict, list, lis
     if include_generator:
         destination = installer.checked_path(root / GENERATOR)
         entries = installer.snapshot(destination)
-        managed = installer.read_receipt(entries)
-        if managed:
+        generator_files = installer.read_receipt(entries)
+        if generator_files:
             receipt = json.loads(entries[installer.RECEIPT].data)
             if (receipt["generatorVersion"] not in metadata.ARTIFACT_COMPATIBLE_GENERATOR_VERSIONS
                     or installer.source_version(entries) != receipt["generatorVersion"]):
                 raise LifecycleError("The installed generator receipt has an unsupported or inconsistent version.")
-            for relative in sorted(managed):
+            for relative in sorted(generator_files):
                 old = entries[relative]
                 add(f"{GENERATOR}/{relative}", "generator-file", expected=FileState(old.data, old.mode, old.mtime_ns))
             old = entries[installer.RECEIPT]
             add(f"{GENERATOR}/{installer.RECEIPT}", "generator-receipt", expected=FileState(old.data, old.mode, old.mtime_ns))
             retained_generator_files = sorted(name for name, item in entries.items()
-                                              if item.data is not None and name not in managed and name != installer.RECEIPT)
+                                              if item.data is not None and name not in generator_files and name != installer.RECEIPT)
     for relative, replacement, current, entry in pointers:
         add(relative, "managed-block", replacement, expected=current, entry=entry)
     from .project_guide import owned as owns_guide

@@ -8,6 +8,7 @@ import inspect
 import os
 import platform
 import queue
+import shutil
 import signal
 import subprocess
 import threading
@@ -360,9 +361,30 @@ def parse_jsonl(lines: Iterable[str], *, capture_final_message: bool = False) ->
     return accumulator.summary()
 
 
+def resolve_codex(binary: str, environment: dict[str, str]) -> str:
+    """Use one native executable for preflight and capture, without batch expansion."""
+    if os.name == "nt" and binary == "codex":
+        binary = environment.get("HARNESS_EVAL_CODEX_EXE") or binary
+    if os.name == "nt" and not os.path.dirname(binary):
+        # On Python 3.11 shutil.which() implicitly prepends the working directory.
+        for entry in environment.get("PATH", "").split(os.pathsep):
+            if not os.path.isabs(entry):
+                continue
+            candidate = shutil.which(os.path.join(entry, binary))
+            if candidate:
+                binary = candidate
+                break
+    elif not os.path.isabs(binary):
+        binary = shutil.which(binary, path=environment.get("PATH")) or binary
+    if os.name == "nt" and binary.lower().endswith((".bat", ".cmd")):
+        raise CaptureError("A batch launcher cannot run a controlled evaluation. Use harnex helper harness_eval or --codex-binary PATH_TO_CODEX.EXE.")
+    return os.path.abspath(binary) if os.path.dirname(binary) else binary
+
+
 def codex_preflight(
     codex_binary: str = "codex", *, environment: dict[str, str] | None = None
 ) -> str:
+    codex_binary = resolve_codex(codex_binary, environment if environment is not None else os.environ)
     try:
         version = subprocess.run(
             [codex_binary, "--version"],
@@ -505,6 +527,8 @@ def run_codex_jsonl(
     if timeout_seconds <= 0:
         raise CaptureError("timeout must be positive")
     environment = _isolated_environment(codex_home=codex_home, user_home=user_home)
+    codex_binary = resolve_codex(codex_binary, environment)
+    environment.pop("HARNESS_EVAL_CODEX_EXE", None)
     version = codex_preflight(codex_binary, environment=environment)
     command = [
         codex_binary,

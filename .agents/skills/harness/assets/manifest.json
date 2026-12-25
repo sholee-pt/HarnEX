@@ -2,7 +2,7 @@
   "schemaVersion": 7,
   "generator": {
     "name": "Harness",
-    "version": "0.38.0-beta",
+    "version": "0.39.0-beta",
     "runtime": "codex"
   },
   "application": {

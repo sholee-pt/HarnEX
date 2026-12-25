@@ -1,12 +1,16 @@
 # Optional Jev retrieval advice
 
-Jev can classify candidates already returned by a Graft query. Successful `init`
-automatically enables its shadow comparison after Graft is ready. It requires a
+Jev can classify candidates already returned by a Graft query. On a fresh
+project, successful `init` enables shadow comparison after Graft is ready.
+Previous opt-outs, a changed project directory and older path-only host
+settings prevent automatic activation. After checking the project, enable
+Graft first and then use `harnex jev enable` to opt in again. See
+[retrieval storage and migration](retrieval.md#explicit-external-code). It requires a
 separate TypeSafe API key for actual requests. On Linux, interactive init offers
 guided key setup when none is available. Existing credentials make no init API
 calls; entering a new key permits one small, fixed authentication request.
 
-Initialize normally; no separate `jev enable` command is needed:
+For an initial setup with no previous settings, run the following commands.
 
 ```bash
 # Follow the key setup prompt, or skip it and continue without Jev calls.

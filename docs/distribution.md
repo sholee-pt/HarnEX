@@ -9,10 +9,12 @@ Each [GitHub Release](https://github.com/sholee-pt/HarnEX/releases) contains ins
 | `install_harnex.ps1` | Windows, when separately published | PowerShell downloader and checksum verifier |
 | `harness-codex-VERSION-windows.zip` | Windows, when separately published | Generator, management CLI, Auto adapter and source installer |
 | `harness-codex-ui-VERSION-windows-x86_64.tar.gz` | Windows supplements before v0.38.0-beta only | Legacy native package with Auto and Windows helpers |
-| `SHA256SUMS` | Published platforms | SHA-256 digests of the downloadable payloads and installers |
-| `build.json` | Published platforms | Exact HarnEX source commit and build metadata |
+| `SHA256SUMS` | Linux and older combined publications | SHA-256 digests of payloads and installers |
+| `build.json` | Linux and older combined publications | Exact HarnEX source commit and build metadata |
+| `SHA256SUMS-windows` | Windows from v0.39.0-beta | Windows ZIP and PowerShell installer checksums |
+| `build-windows.json` | Windows from v0.39.0-beta | Windows build information and matching source commit |
 
-The latest published Linux and Windows release is [v0.36.4-beta](https://github.com/sholee-pt/HarnEX/releases/tag/v0.36.4-beta). The [Linux release workflow](https://github.com/sholee-pt/HarnEX/actions/runs/38694494047) published its four assets, and the [Windows release workflow](https://github.com/sholee-pt/HarnEX/actions/runs/38710466356) added the Windows installer, ZIP and matching native package. The release now contains all seven assets listed above. Its merged [build report](https://github.com/sholee-pt/HarnEX/releases/download/v0.36.4-beta/build.json) identifies source commit `1b3e4ad03cf226e022251826ef5150eb318a1441` and lists both `linux` and `windows`; checksums cover both platforms. Later documentation commits do not replace this published source or its binaries.
+The latest published Linux and Windows release is [v0.36.4-beta](https://github.com/sholee-pt/HarnEX/releases/tag/v0.36.4-beta). The [Linux release workflow](https://github.com/sholee-pt/HarnEX/actions/runs/38694494047) published its four assets, and the [Windows release workflow](https://github.com/sholee-pt/HarnEX/actions/runs/38710466356) added the Windows installer, ZIP and matching native package. The release now contains the seven assets applicable to that version. Its merged [build report](https://github.com/sholee-pt/HarnEX/releases/download/v0.36.4-beta/build.json) identifies source commit `1b3e4ad03cf226e022251826ef5150eb318a1441` and lists both `linux` and `windows`; checksums cover both platforms. Later documentation commits do not replace this published source or its binaries.
 
 On Linux and Windows x86_64, integration setup and confirmed updates obtain official Codex packages from `openai/codex`. The official archive contains the CLI and its own helpers. HarnEX validates the digest, package contents, version, and adapter capabilities. The CLI version is independent of the HarnEX version. Source snapshots generated automatically by GitHub are separate from the release installers.
 
@@ -32,7 +34,20 @@ Checks and releases are currently on a manual hold: branch pushes do not start A
 
 The Linux gate checks terminal and protocol behavior using synthetic responses. Paid account access, model quality, token savings and future Codex APIs require separate verification. Runtime capabilities are checked at launch with explicit native fallback. `build/native_ui` is retained for legacy builds and migration tests.
 
-Each Windows release requires explicit authorization for that release only. The separate `windows-release.yml` workflow takes the exact 40-character Linux source commit, checks installation, PATH, uninstall and upgrade behavior, and exercises the official Windows CLI and authenticated Auto relay. Publication requires a Linux release with the same version and source commit. It adds the Windows installer and ZIP and merges checksums and build metadata. Existing Linux payloads and the version tag remain intact. The publisher refuses Windows assets with differing bytes. See [platform-specific installation](installation.md).
+Each Windows release requires explicit authorization for that release only. The separate `windows-release.yml` workflow takes the exact 40-character Linux source commit, checks installation, PATH, uninstall and upgrade behavior, and exercises the official Windows CLI and authenticated Auto relay. The migration check starts from the published v0.36.4-beta installer and verifies `-Existing reuse` in a fresh shell. Publication requires a Linux release with the same version and source commit. It adds the ZIP and Windows-specific metadata, then publishes the verified PowerShell installer last. An interrupted upload can resume without replacing the existing Linux checksums, build report, installer, archive or tag. A retry rejects different bytes in a completed Windows asset. See [platform-specific installation](installation.md).
+
+### Verification evidence
+
+The separate Linux and Windows workflow artifacts record the runner platform,
+offline CLI startup for 10 and 1,000 synthetic files, and version-transition
+results. Linux reports maximum child RSS and Graft setup, reused-query and
+incremental-query times separately. Windows records the installed Codex
+version and public migration checks separately from the Git-based upgrade.
+The two source payload sizes give a lower bound for coexistence during an
+update. Allow additional space for archives, the runtime, indexes and backups.
+An absent report or a skipped test is unverified. Compare measurements on
+the same platform and runner class. No live prompts or keys are needed for
+these performance samples.
 
 The Windows workflow ref selects a separate validation checkout. Its resolved commit must match `source_commit` outside `test/` and `.github/workflows/windows-release.yml`; only those validation changes may differ. Even a later documentation-only commit fails that identity guard. Check the resolved ref and diff before dispatch instead of assuming the newest development branch can supplement an older Linux release. Both checkouts must remain clean. Windows release files come from `source_commit`.
 

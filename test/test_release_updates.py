@@ -25,6 +25,8 @@ def release_fixture(version, platforms=('linux', 'windows')):
         names += [f'harness-codex-{version}-linux.tar.gz', installer + '.sh']
     if 'windows' in platforms:
         names += [f'harness-codex-{version}-windows.zip', installer + '.ps1']
+        if dist._version(version) >= dist._version('0.39.0-beta'):
+            names += ['SHA256SUMS-windows', 'build-windows.json']
         if dist._version(version) < dist._version('0.38.0-beta'):
             names.append(f'harness-codex-ui-{version}-windows-x86_64.tar.gz')
     return {'tag_name': 'v' + version, 'assets': [
@@ -33,6 +35,17 @@ def release_fixture(version, platforms=('linux', 'windows')):
 
 
 class PlatformSelectionTests(unittest.TestCase):
+    def test_new_platform_manifests_cannot_replace_each_other(self):
+        """Check Windows supplement completeness independently of immutable Linux metadata."""
+        for missing in ('SHA256SUMS', 'build.json', 'SHA256SUMS-windows', 'build-windows.json'):
+            candidate = release_fixture('0.39.0-beta')
+            candidate['assets'] = [item for item in candidate['assets'] if item['name'] != missing]
+            blocked, intact = ('windows-x86_64', 'linux-x86_64') if 'windows' in missing else ('linux-x86_64', 'windows-x86_64')
+            with self.subTest(missing=missing):
+                with self.assertRaisesRegex(ValueError, 'unique asset'):
+                    updates.platform_assets(candidate, blocked)
+                updates.platform_assets(candidate, intact)
+
     def test_official_windows_releases_require_the_zip_and_installer_but_no_native_archive(self):
         """A Linux-only release or incomplete Windows supplement cannot supersede a usable Windows version."""
         legacy = release_fixture('0.36.4-beta')

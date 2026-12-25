@@ -443,6 +443,22 @@ class UpdateTests(unittest.TestCase):
                 entry.compatible(Path('candidate-codex'), ())
             server.return_value.close.assert_called_once()
 
+    def test_candidate_requires_distinct_remote_flags_and_combined_catalog(self):
+        """Probe full flag names and reject duplicate visible models across pages."""
+        with mock.patch.object(relay, 'dependency'), mock.patch.object(entry.subprocess, 'run') as help_text, \
+             mock.patch('harness_cli.configuration.Server') as server:
+            for flags in ('--remote-auth-token-env', '--remote-server --remote-auth-token-env', '--remote --remote-auth-token-env-extra'):
+                help_text.return_value = SimpleNamespace(stdout=flags)
+                with self.assertRaisesRegex(ValueError, 'authenticated remote'):
+                    entry.compatible(Path('candidate-codex'), ())
+            server.assert_not_called()
+            help_text.return_value = SimpleNamespace(stdout='--remote <URL>\n--remote-auth-token-env <ENV>')
+            server.return_value.call.side_effect = [{**catalog(), 'nextCursor': 'second'}, catalog()]
+            with self.assertRaisesRegex(ValueError, 'Duplicate visible'):
+                entry.compatible(Path('candidate-codex'), ())
+            self.assertTrue(server.return_value.call.call_args.args[1]['includeHidden'])
+            server.return_value.close.assert_called_once()
+
     def test_auto_resume_preferences_contain_only_bounded_boolean_state(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

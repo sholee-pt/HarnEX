@@ -175,6 +175,19 @@ class MaintenanceReviewTests(unittest.TestCase):
         self.assertTrue(self.signal(observation='new-version')['recorded'])
         self.assertEqual(self.manager.status()['pending'], 1)
 
+    def test_policy_transition_keeps_the_entire_review_within_prompt_limit(self):
+        """Keep the policy and the entire lease in a single bounded prompt."""
+        self.manager.configure('suggest')
+        self.hook('SessionStart')
+        self.signal('user-request', session='original')
+        self.manager.configure('auto')
+        notice = self.hook()
+        self.assertIn('Review lease', notice)
+        self.assertIn('unchanged only after reviewing the concern', notice)
+        self.assertLessEqual(len(notice.encode()), 1024)
+        self.assertIn('Project maintenance is auto', notice)
+        self.assertIn('--session-ref', notice)
+
     def test_only_current_evidence_context_can_receive_automatic_review(self):
         self.hook('SessionStart')
         self.signal(session='original')

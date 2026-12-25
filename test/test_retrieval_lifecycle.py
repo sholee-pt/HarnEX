@@ -40,6 +40,71 @@ class RetrievalLifecycleTests(unittest.TestCase):
     setUp = source_fixtures.ExternalSourcesTests.setUp
     execute = source_fixtures.ExternalSourcesTests.execute
 
+    def test_missing_skill_pauses_retrieval_until_explicit_enable(self):
+        """Keep a surviving settings record from silently restoring deleted project files."""
+        skill = self.root / graft.SKILL_PATH
+        skill.unlink()
+        with mock.patch.object(graft, '_invoke', side_effect=AssertionError('No retrieval')):
+            self.assertFalse(self.execute('status')['ready'])
+            self.assertEqual(graft.automatic(self.root, REPO)['state'], 'disabled')
+            with self.assertRaisesRegex(ValueError, 'skill missing'):
+                self.execute('query', QUESTION)
+            skill.write_bytes(b'User changes')
+            with self.assertRaisesRegex(ValueError, 'modified'):
+                self.execute('rebuild')
+        self.assertEqual(skill.read_bytes(), b'User changes')
+
+    def test_replaced_project_requires_separate_graft_and_jev_opt_ins(self):
+        """Keep external sources, executable choices and Jev consent with the original directory."""
+        parser = main.build_parser(REPO)
+        jev.execute(parser.parse_args(['jev', 'enable', '--project', str(self.root)]), REPO)
+        self.execute('add', str(self.external / 'model.py'), '--name', 'shared')
+        previous = graft.storage(self.root)
+        self.root.rename(self.base / 'archived')
+        self.root.mkdir()
+        self.assertNotEqual(graft.storage(self.root), previous)
+        with mock.patch.object(jev, '_request', side_effect=AssertionError('No external advice')), \
+             mock.patch.object(graft, '_invoke', side_effect=AssertionError('No retrieval')):
+            self.assertFalse(self.execute('status')['enabled'])
+            self.assertEqual(self.execute('status')['externalSources'], {})
+            self.assertEqual(graft.automatic(self.root, REPO)['state'], 'disabled')
+            self.assertEqual(jev.advise(self.root, QUESTION, CANDIDATES)['state'], 'disabled')
+            with self.assertRaisesRegex(ValueError, 'disabled'):
+                self.execute('query', QUESTION)
+        with mock.patch.object(graft.shutil, 'which', return_value='/node'), mock.patch.object(graft, '_invoke', return_value={}):
+            self.execute('enable', '--package', str(self.base / 'fresh'))
+        self.assertEqual(self.execute('status')['externalSources'], {})
+        self.assertEqual(jev.automatic(self.root, REPO)['mode'], 'off')
+        self.assertIn('shared', graft._load(previous / 'settings.json')['externalSources'])
+
+    def test_old_path_only_host_state_is_preserved_but_not_used_for_external_work(self):
+        """Migration must not infer project identity from a stored path alone."""
+        self.execute('add', str(self.external / 'model.py'), '--name', 'shared')
+        old = graft.host_storage(self.root)
+        old.parent.mkdir(parents=True)
+        graft.storage(self.root).rename(old)
+        before = (old / 'settings.json').read_bytes()
+        self.assertFalse(self.execute('status')['enabled'])
+        self.assertEqual(graft.automatic(self.root, REPO)['state'], 'disabled')
+        with mock.patch.object(graft.shutil, 'which', return_value='/node'), mock.patch.object(graft, '_invoke', return_value={}):
+            self.execute('enable', '--package', str(self.base / 'fresh'))
+        self.assertEqual(self.execute('status')['externalSources'], {})
+        self.assertEqual(jev.automatic(self.root, REPO)['mode'], 'off')
+        self.assertEqual((old / 'settings.json').read_bytes(), before)
+
+    def test_renamed_workspace_during_query_cannot_receive_external_results(self):
+        """Recheck the folder after potentially slow index refreshes."""
+        self.execute('add', str(self.external / 'model.py'), '--name', 'shared')
+        def replace(*args, **kwargs):
+            """Swap the directory just before returning primary results."""
+            self.root.rename(self.base / 'archived')
+            self.root.mkdir()
+            return {'text': 'primary', 'hits': 6, 'candidates': CANDIDATES}
+        with mock.patch.object(graft, '_invoke', side_effect=replace), \
+             mock.patch.object(graft_sources, 'query', side_effect=AssertionError('No external follow-up')):
+            with self.assertRaisesRegex(ValueError, 'directory changed'):
+                self.execute('query', QUESTION)
+
     def test_disable_during_primary_query_prevents_a_new_jev_request(self):
         parser = main.build_parser(REPO)
         jev.execute(parser.parse_args(['jev', 'enable', '--project', str(self.root)]), REPO)

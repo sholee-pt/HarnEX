@@ -1,6 +1,6 @@
 # Installation and troubleshooting
 
-HarnEX adds project-aware harness setup and management to Codex CLI. The v0.38.0-beta source installer prepares the official Codex integration on Linux and Windows x86_64. Published older releases retain their original setup paths.
+HarnEX adds project-aware harness setup and management to Codex CLI. The v0.39.0-beta source installer prepares the official Codex integration on Linux and Windows x86_64. Published older releases retain their original setup paths.
 
 ## HarnEX name and command migration
 
@@ -36,7 +36,7 @@ The official archive supplies `bin/codex.exe` and its helpers. The managed `code
 
 Run full `init/config` in an interactive terminal, including when using `--json` or `--settings native`. Those options do not enable unattended configuration. After successful setup, open a new terminal and use `codex --cd 'C:\path\to\project'`; `--project` does not change the parent shell's working directory. If another Codex still wins PATH lookup, compare `Get-Command codex -All` with `codexIntegration.directory` in `harnex status --project PATH --json`, and run `codex.cmd` in the reported directory explicitly. System PATH entries, aliases and functions can take precedence over the user PATH.
 
-Release-channel checks select the newest complete publication for the running platform. Linux requires its tar archive and shell installer. Windows requires the ZIP and PowerShell installer, plus the matching native package for releases before v0.38.0-beta. Both require checksums and build metadata. Missing or incomplete platforms are skipped. An explicit source branch pin instead checks the selected branch.
+Release-channel checks select the newest complete publication for the running platform. Linux requires its tar archive and shell installer. Windows requires the ZIP and PowerShell installer, plus the matching native package for releases before v0.38.0-beta. Both require checksums and build metadata. From v0.39.0-beta Windows uses `SHA256SUMS-windows` and `build-windows.json`. Missing or incomplete platforms are skipped. An explicit source branch pin instead checks the selected branch.
 
 `harnex update` updates HarnEX. `codex update` updates the independent official release. `codex update --auto` also rechecks adapter support after native fallback. The official package is staged under the tool directory and verified before activation. An unsuccessful download leaves the current Codex selection in place. Tool activation and PATH registration are separate steps. If registration fails, resolve the reported issue and rerun the installer with `-Existing reuse`. Files added to a reused Conda environment after its original ownership record, including new dependencies, may remain after uninstall.
 
@@ -92,14 +92,14 @@ The [README Windows section](../README.md#for-windows) tracks the latest availab
 ## Source installation
 
 ```bash
-git clone --branch v0.38.0-beta --single-branch https://github.com/sholee-pt/HarnEX.git
+git clone --branch v0.39.0-beta --single-branch https://github.com/sholee-pt/HarnEX.git
 bash HarnEX/installer/install.sh
 source ~/.bashrc
 ```
 
 On Windows, the source installer can be exercised from PowerShell for development: `& ./HarnEX/installer/install.ps1` under your normal script execution policy. This installs the current checkout independently of the published Windows ZIP. The source scripts install an existing checkout; `install_harnex.sh` and `.ps1` first download a release and then invoke the corresponding source installer. Installation does not alter project Git state.
 
-Selecting a branch in `git clone` selects the initial source only; it does not pin HarnEX's update channel. New installations without an explicit HarnEX branch pin follow published releases, while `reuse` preserves an existing pin. For deliberate development tracking, the Linux source installer accepts `--branch v0.38.0-beta`; the installed CLI also accepts `harnex update --branch v0.38.0-beta`. That CLI command can update source immediately and saves the pin. Official Codex versions are resolved separately.
+Selecting a branch in `git clone` selects the initial source only; it does not pin HarnEX's update channel. New installations without an explicit HarnEX branch pin follow published releases, while `reuse` preserves an existing pin. For deliberate development tracking, the Linux source installer accepts `--branch v0.39.0-beta`; the installed CLI also accepts `harnex update --branch v0.39.0-beta`. That CLI command can update source immediately and saves the pin. Official Codex versions are resolved separately.
 
 The v0.33.0-beta updater introduces a source-layout contract while retaining the
 complete earlier file layout as an upgrade bridge. Later refactors can declare
@@ -122,6 +122,13 @@ Linux server. HarnEX resolves the selected workspace to its physical directory;
 init, config, status, maintenance and removal use that same project. Graft, Jev,
 adaptive-routing records and locks also use the physical identity. SSH, VS Code
 Remote, MobaXterm and PuTTY connections use this same filesystem rule.
+
+An existing Conda history alone cannot establish which files HarnEX owns.
+If a saved runtime inventory no longer matches its original reference, keep
+both files and the runtime for inspection. Reinstalling does not authorize
+the installer to replace that reference with a hash of the changed inventory.
+After uninstall, inspect `/hooks` for any customized or duplicate entries
+that still reference the removed command.
 
 External parent aliases are accepted for goal files, checkpoint/evaluation storage,
 plan and receipt outputs, and build locations. The final managed store or output

@@ -274,7 +274,7 @@ def operate(root, store, plan, action, run, *, task=None, previous=None, keep_da
             return {"removed": run}
         if action in {"record", "quiesce"} and task_key in current["tasks"]:
             expected = current["tasks"][task_key].get("attemptId")
-            if expected is not None and attempt != expected:
+            if expected is None or attempt != expected:
                 raise ValueError("Provide the current --attempt returned by start; stale observations cannot release ownership")
         if action == "quiesce":
             if observed not in {"idle", "stopped", "closed", "stop-requested"} or task_key not in current["tasks"]:

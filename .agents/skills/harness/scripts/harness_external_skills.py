@@ -86,7 +86,9 @@ def _walk_error(error: OSError) -> None:
 
 
 def _files(root: Path) -> dict[str, dict]:
+    """Hash portable bundle files while rejecting metadata and colliding names."""
     result = {}
+    names = set()
     total = 0
     visited = 0
     for folder, directories, files in os.walk(root, followlinks=False, onerror=_walk_error):
@@ -97,8 +99,15 @@ def _files(root: Path) -> dict[str, dict]:
             path = Path(folder) / name
             _plain(path)
             relative = path.relative_to(root).as_posix()
-            if any(part in {'.git', '.hg', '.svn'} for part in path.relative_to(root).parts):
+            harness_state.validate_managed_path(relative)
+            key = harness_state.portable_path_key(relative)
+            if key in names:
+                raise ValueError('External skill contains case-equivalent entries: ' + relative)
+            names.add(key)
+            if any(part in {'.git', '.hg', '.svn'} for part in key):
                 raise ValueError('Import a skill directory, not repository metadata')
+            if key[0] == RECEIPT.casefold() and (relative != RECEIPT or name in directories):
+                raise ValueError('External skill contains a reserved receipt alias: ' + relative)
             if name in directories:
                 continue
             if relative == RECEIPT:
@@ -162,7 +171,7 @@ def inventory(root: Path) -> dict:
 
 def add(root: Path, source: Path, *, upstream: str | None = None, revision: str | None = None,
         license_file: Path | None = None, dry_run: bool = False) -> dict:
-    root, source = _project(root), _path(harness_state.external_location(source))
+    root, source = _project(root), _project(_path(harness_state.external_location(source)))
     if not source.is_dir():
         raise ValueError('Project and source skill directories must already exist')
     entry = metadata(source / 'SKILL.md')
@@ -184,12 +193,17 @@ def add(root: Path, source: Path, *, upstream: str | None = None, revision: str 
     if os.path.lexists(source / RECEIPT):
         raise ValueError('Import the original upstream bundle, not an already imported copy')
     files = _files(source)
+    if 'SKILL.md' not in files:
+        raise ValueError('External skill requires the canonical SKILL.md filename')
     license_path = _path(harness_state.external_location(license_file)) if license_file else None
-    if license_path and (not license_path.is_file() or license_path.stat().st_size > MAX_HEADER_BYTES):
+    if license_path and (not license_path.is_file() or license_path.stat().st_size > MAX_HEADER_BYTES
+                         or any(part.rstrip(' .').casefold() in {'.git', '.hg', '.svn'} for part in license_path.parts)):
         raise ValueError('License file must be an ordinary text file of at most 128 KiB')
     license_name = 'UPSTREAM-LICENSE.txt'
-    if license_path and license_name in files:
+    if license_path and any(item.name.casefold() == license_name.casefold() for item in source.iterdir()):
         raise ValueError('Bundle already contains UPSTREAM-LICENSE.txt; preserve it without --license-file')
+    if license_path and len(files) >= MAX_FILES:
+        raise ValueError('External license exceeds the import file count')
     report = {**entry, 'path': destination.relative_to(root).as_posix(), 'status': 'preview' if dry_run else 'added',
               'files': len(files) + bool(license_path), 'ownership': 'external', 'upstream': upstream,
               'revision': revision, 'provenance': 'user-declared; not network-verified' if upstream else 'local'}
@@ -209,16 +223,26 @@ def add(root: Path, source: Path, *, upstream: str | None = None, revision: str 
                 raise ValueError('Source changed during import; no skill was installed')
             target = stage / relative
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(data)
+            with target.open('xb') as stream:
+                stream.write(data)
             target.chmod(record['mode'])
+        expected = dict(files)
         if license_path:
-            (stage / license_name).write_bytes(license_path.read_bytes())
+            with _path(license_path).open('rb') as stream:
+                notice = stream.read(MAX_HEADER_BYTES + 1)
+            if len(notice) > MAX_HEADER_BYTES:
+                raise ValueError('License file exceeds 128 KiB')
+            with (stage / license_name).open('xb') as stream:
+                stream.write(notice)
+            expected[license_name] = {'sha256': hashlib.sha256(notice).hexdigest(),
+                                      'mode': stat.S_IMODE((stage / license_name).stat().st_mode)}
         copied = _files(stage)
-        if _files(source) != files:
+        if copied != expected or _files(source) != files:
             raise ValueError('Source changed during import; no skill was installed')
-        (stage / RECEIPT).write_text(json.dumps({'schemaVersion': 1, 'skill': name, 'upstream': upstream,
-                                              'revision': revision, 'provenance': report['provenance'], 'files': copied},
-                                             indent=2) + '\n', encoding='utf-8')
+        with (stage / RECEIPT).open('x', encoding='utf-8') as stream:
+            stream.write(json.dumps({'schemaVersion': 1, 'skill': name, 'upstream': upstream,
+                                     'revision': revision, 'provenance': report['provenance'], 'files': copied},
+                                    indent=2) + '\n')
         _path(destination)
         if os.path.lexists(destination):
             raise ValueError('Destination appeared during import; existing skill preserved')

@@ -105,7 +105,7 @@ def verify(baseline):
     assert current._source_info(old_snapshot)[0] == baseline_version, "Complete historical module layouts must remain readable"
     candidate_version = current._source_info(new_snapshot)[0]
     assert baseline_version == "0.36.4-beta"
-    assert candidate_version == "0.38.0-beta"
+    assert candidate_version == "0.39.0-beta"
     optional_installers = {"install.sh", "install.ps1", "install_harness.sh", "install_harness_codex.sh", "install_harness_codex.ps1"}
     retired_installers = optional_installers & (old_snapshot.keys() - new_snapshot.keys())
     assert "install_harness.sh" not in new_snapshot
@@ -233,10 +233,14 @@ def verify(baseline):
         assert not changed, "Original baseline source was modified: " + ", ".join(changed[:10])
         assert any("fetch" in command and command[-1] == next_commit for command in calls)
         return {"status": "passed", "baselineVersion": baseline_version, "candidateVersion": candidate_version,
+                "previousPayloadBytes": sum(map(len, old_snapshot.values())),
+                "candidatePayloadBytes": sum(map(len, new_snapshot.values())),
+                "coexistingPayloadBytes": sum(map(len, old_snapshot.values())) + sum(map(len, new_snapshot.values())),
                 "baselineRuntimeTreeSha256": old._tree_hash(old._hashes(old_snapshot)),
                 "candidateRuntimeTreeSha256": current._tree_hash(current._hashes(new_snapshot)),
                 "oldInstallerAndDiscoveryExecuted": True, "previousUpdaterExecuted": True,
-                "legacyUpdaterRequiresOneTimeReinstall": False, "realLocalGitFetchAndAncestry": True,
+                "updateTransport": "local Git branch", "gitUpdaterRequiresOneTimeReinstall": False,
+                "publishedWindowsUpdaterTested": False, "realLocalGitFetchAndAncestry": True,
                 "newLauncherVersion": version, "retiredOptionalInstallersRemoved": sorted(retired_installers),
                 "newAgentOptionAndLegacyRuntimeAliasAccepted": True,
                 "oldApplyAndRecoveryRefuseRemovalJournalWithoutWrites": True,

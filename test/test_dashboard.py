@@ -32,6 +32,30 @@ class DashboardTests(unittest.TestCase):
         self.environment.start()
         self.addCleanup(self.environment.stop)
 
+    def test_instruction_budget_is_an_estimate_and_includes_parent_instructions(self):
+        """Warn only about the selected documents, with the configured byte budget."""
+        import harness_doctor
+        (self.base / '.git').mkdir()
+        (self.base / 'AGENTS.md').write_text('A' * 33000)
+        harness_apply.apply_application(harness_apply.build_application(self.root, minimal_plan(self.root)))
+        result = harness_doctor.diagnose(self.root)
+        self.assertTrue(result['valid'], result['errors'])
+        budget = result['instructionBudget']
+        self.assertEqual(budget['managedBlock'], 'at-risk')
+        self.assertEqual(budget['runtimeLoading'], 'not-tested')
+        self.assertIn('project_doc_max_bytes', presentation.instruction_notice(result))
+        self.assertGreaterEqual(budget['blockStartBytes'], 33000)
+        (self.home / 'config.toml').write_text('project_doc_max_bytes = 65536\n')
+        report = project.project_status(REPO, self.root, project.load_installer(REPO))
+        self.assertEqual(report['instructionBudget']['managedBlock'], 'within-limit')
+        (self.base / 'AGENTS.override.md').write_bytes(b'short')
+        (self.home / 'config.toml').write_text('project_doc_max_bytes = 0\n')
+        budget = project._state_module().instruction_budget(self.root)
+        self.assertEqual(budget['managedBlock'], 'at-risk')
+        self.assertLess(budget['projectBytes'], 33000)
+        (self.home / 'config.toml').write_text('project_doc_max_bytes = false\n')
+        self.assertEqual(project._state_module().instruction_budget(self.root)['state'], 'unknown')
+
     def hooks(self, *, trust=True):
         command = 'fixture-maintenance-handler'
         definitions = {'hooks': {event: [{'hooks': [maintenance.hook_definition(event, command)]}]

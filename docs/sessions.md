@@ -24,6 +24,39 @@ root instruction file (nonempty `AGENTS.override.md`, then `AGENTS.md`, then con
 create an override to bypass existing guidance. Existing explicit-skill projects
 remain readable and migrate to a managed pointer on reviewed `config`.
 
+## Instruction loading
+
+Use `harnex status` and `harnex doctor --json` from the target project. A valid
+manifest confirms the static file checks. The separate `instructionBudget`
+estimate compares the active instruction at each directory from the nearest
+Git root through the project with the on-disk `project_doc_max_bytes` setting
+([Codex default of 32 KiB](https://learn.chatgpt.com/docs/agent-configuration/agents-md)).
+For a plain directory the estimate starts at the selected directory. Overrides
+and fallback filenames affect which file counts. A managed block near the end
+can be missing or incomplete even when agents and skills are discoverable.
+
+| Observation | First check |
+| --- | --- |
+| `generator-only` | Confirm the project path and finish configuration with `harnex config`. |
+| `unowned-artifacts` or missing manifest | Compare the project with a complete backup and follow the recovery preview below. |
+| `instructionBudget.managedBlock = at-risk` | Review parent and project instructions. Shorten repetitive guidance or deliberately raise the limit, then open a fresh Codex session. |
+| `unknown` | Check configuration syntax, file types, permissions and sizes. |
+| Hook trust unconfirmed | Inspect `/hooks` in that project and verify the expected definitions before approving them. |
+
+Profiles, command-line overrides, trust, managed policy and a different start
+directory can change the effective limit or document selection. HarnEX does
+not automatically change those settings. Check the active instructions in
+the actual session before relying on them. Static diagnostics do not measure
+task quality or detect every native loading failure.
+
+The separate 4 MiB HarnEX inspection limit covers the combined root instruction
+candidates after writing. A previously oversized file with a verified managed
+block has up to 64 KiB of read-side allowance for recovery when removing that
+block brings the total within the limit. Preserve the original and use a
+removal preview before editing a project at this limit.
+
+## Configuration and reuse
+
 For an existing harness, `init` without `--goal` or `--goal-file` skips the configuration conversation and retains generated artifacts, but can still prepare preferences, hooks, retrieval and Codex integration. Supplying either brief option requests a reviewed update. Full configuration requires an interactive terminal and a resolvable Codex executable even with `--json` or `--settings native`; the Windows integration resolves its verified `codex.exe` internally. Explicit executable overrides must point to a native binary. See [Windows setup prerequisites](installation.md#windows-setup-and-updates).
 
 Normal `init --project PATH` creates a missing directory and its parents after

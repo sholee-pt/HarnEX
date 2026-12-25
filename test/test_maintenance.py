@@ -659,6 +659,28 @@ class MaintenanceTests(unittest.TestCase):
         self.assertEqual(before, self.snapshot())
         self.assertEqual(self.lease()['id'], lease['id'])
 
+    def test_modified_or_ambiguous_hooks_survive_uninstall(self):
+        """Only remove the one matching definition in its original event."""
+        import copy
+        from harness_cli import maintenance
+        home = self.base / 'codex home'
+        install_hooks(ROOT, codex_home=home, tool_home=self.base)
+        path = home / 'hooks.json'
+        hooks = json.loads(path.read_bytes())['hooks']
+        hooks['PreToolUse'] = copy.deepcopy(hooks['SessionStart'])
+        hooks['SessionStart'][0]['matcher'] = 'custom'
+        hooks['Stop'][0]['hooks'][0]['timeout'] = 55
+        hooks['Interrupt'].append(copy.deepcopy(hooks['Interrupt'][0]))
+        path.write_text(json.dumps({'hooks': hooks}))
+        with self.assertRaisesRegex(ValueError, 'customized'):
+            install_hooks(ROOT, codex_home=home, tool_home=self.base)
+        plan = maintenance.removal_plan(self.base, codex_home=home, installed={'python': sys.executable})
+        self.assertEqual(plan['handlers'], len(maintenance.EVENTS) - 3)
+        self.assertIn('stale HarnEX commands', ' '.join(plan['warnings']))
+        after = json.loads(plan['changes'][0][2])['hooks']
+        for event in ('PreToolUse', 'SessionStart', 'Stop', 'Interrupt'):
+            self.assertEqual(after[event], hooks[event])
+
     def test_hook_merge_preserves_unrelated_handlers_and_is_idempotent(self):
         home = self.base / 'codex home'; home.mkdir()
         original = {'hooks': {'Stop': [{'hooks': [{'type': 'command', 'command': 'user-owned-tool'}]}]}, 'custom': 'keep'}

@@ -988,17 +988,8 @@ class ApplyTests(unittest.TestCase):
                 updated["desiredModes"],
                 updated["managedPreconditions"],
             )
-            journal["state"] = "applying"
-            harness_transaction._write_journal(root, journal)
-            operation = next(
-                item
-                for item in journal["operations"]
-                if item["path"] == ".agents/skills/project-harness/SKILL.md"
-            )
-            stage = harness_state.resolve_inside(root, operation["stage"], must_exist=True)
-            harness_state.atomic_write_bytes(
-                skill, stage.read_bytes(), mode=operation["desiredMode"]
-            )
+            self.interrupt_before_progress(root, journal)
+            self.assertNotEqual(skill.read_bytes(), original)
 
             recovery = harness_transaction.recover_transaction(root)
 
@@ -1043,12 +1034,12 @@ class ApplyTests(unittest.TestCase):
             original_write = harness_state.atomic_write_bytes
             failed = False
 
-            def fail_once(path: Path, data: bytes, *, mode: int | None = None) -> None:
+            def fail_once(path: Path, data: bytes, *, mode: int | None = None, **options) -> None:
                 nonlocal failed
                 if Path(path) == (root / "AGENTS.md").resolve() and not failed:
                     failed = True
                     raise OSError("injected target failure")
-                original_write(Path(path), data, mode=mode)
+                original_write(Path(path), data, mode=mode, **options)
 
             with mock.patch.object(harness_state, "atomic_write_bytes", side_effect=fail_once):
                 with self.assertRaises(harness_transaction.TransactionError):
@@ -1059,6 +1050,21 @@ class ApplyTests(unittest.TestCase):
             self.assertFalse((root / "AGENTS.md").exists())
             self.assertFalse((root / ".harness" / "manifest.json").exists())
             self.assertFalse((root / ".harness" / "transaction.json").exists())
+
+    def interrupt_before_progress(self, root, journal):
+        """Interrupt an actual publication before persisting the first applied marker."""
+        write = harness_transaction._write_journal
+        def interrupt(project, current):
+            """Simulate termination immediately after a successful publication."""
+            if current["applied"]:
+                raise KeyboardInterrupt
+            write(project, current)
+        with mock.patch.object(harness_transaction, "_write_journal", side_effect=interrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                harness_transaction.apply_transaction(root, journal)
+        pending = harness_transaction.load_journal(root)
+        self.assertEqual(pending["applied"], [])
+        self.assertEqual(len(pending["publications"]), 1)
 
     def test_recover_removes_a_created_file_even_without_applied_marker(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -1075,14 +1081,11 @@ class ApplyTests(unittest.TestCase):
                 application["managedPreconditions"],
             )
             self.assertIsNotNone(journal)
-            journal["state"] = "applying"
-            harness_transaction._write_journal(root, journal)
+            self.interrupt_before_progress(root, journal)
             operation = journal["operations"][0]
             target = harness_state.resolve_inside(root, operation["path"])
             stage = harness_state.resolve_inside(root, operation["stage"], must_exist=True)
-            harness_state.atomic_write_bytes(
-                target, stage.read_bytes(), mode=operation["desiredMode"]
-            )
+            self.assertEqual(target.read_bytes(), stage.read_bytes())
 
             recovery = harness_transaction.recover_transaction(root)
 
@@ -1099,13 +1102,13 @@ class ApplyTests(unittest.TestCase):
             original_write = harness_state.atomic_write_bytes
             failed = False
 
-            def fail_first_stage(path: Path, data: bytes, *, mode: int | None = None) -> None:
+            def fail_first_stage(path: Path, data: bytes, *, mode: int | None = None, **options) -> None:
                 nonlocal failed
                 normalized = Path(path).as_posix()
                 if "/.harness/transactions/" in normalized and not failed:
                     failed = True
                     raise OSError("injected staging failure")
-                original_write(Path(path), data, mode=mode)
+                original_write(Path(path), data, mode=mode, **options)
 
             with mock.patch.object(
                 harness_state, "atomic_write_bytes", side_effect=fail_first_stage
@@ -1142,12 +1145,12 @@ class ApplyTests(unittest.TestCase):
             original_write = harness_state.atomic_write_bytes
             failed = False
 
-            def fail_manifest_once(path: Path, data: bytes, *, mode: int | None = None) -> None:
+            def fail_manifest_once(path: Path, data: bytes, *, mode: int | None = None, **options) -> None:
                 nonlocal failed
                 if Path(path) == manifest.resolve() and not failed:
                     failed = True
                     raise OSError("injected manifest failure")
-                original_write(Path(path), data, mode=mode)
+                original_write(Path(path), data, mode=mode, **options)
 
             with mock.patch.object(
                 harness_state, "atomic_write_bytes", side_effect=fail_manifest_once
@@ -1583,12 +1586,12 @@ class WorkspaceTests(unittest.TestCase):
             original_write = harness_state.atomic_write_bytes
             failed = False
 
-            def fail_once(path: Path, data: bytes, *, mode: int | None = None) -> None:
+            def fail_once(path: Path, data: bytes, *, mode: int | None = None, **options) -> None:
                 nonlocal failed
                 if Path(path) == (root / "AGENTS.md").resolve() and not failed:
                     failed = True
                     raise OSError("injected target failure")
-                original_write(Path(path), data, mode=mode)
+                original_write(Path(path), data, mode=mode, **options)
 
             with mock.patch.object(harness_state, "atomic_write_bytes", side_effect=fail_once):
                 with self.assertRaises(harness_transaction.TransactionError):

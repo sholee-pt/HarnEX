@@ -715,7 +715,8 @@ class Maintenance:
                 return ''
             policy = SIGNAL_POLICY + ':' + state['mode']
             messages = []
-            if session.get('seenPolicy') != policy or kind == 'SessionStart' and event.get('source') == 'compact':
+            announce_policy = session.get('seenPolicy') != policy or kind == 'SessionStart' and event.get('source') == 'compact'
+            if announce_policy:
                 messages.append(signal_context(state['mode'], session_id))
                 session['seenPolicy'] = policy
             if kind == 'SessionStart':
@@ -726,16 +727,18 @@ class Maintenance:
                 return '\n'.join(messages)
             session['active'] = True
             revision = state['appliedRevision']
-            if revision and session['seenRevision'] != revision:
-                messages.append('Harness skill content changed. Re-read the current project-harness and relevant skills before this task. '
-                                'This is a reload instruction, not proof of native discovery or task quality.')
+            reload_skills = revision and session['seenRevision'] != revision
+            if reload_skills:
+                messages.append('Harness skill content changed. Re-read the current project-harness and relevant skills before this task.')
                 session['seenRevision'] = revision
                 current = next((item for item in reversed(state['changes']) if item['after'] == revision
                                 and item['status'] in {'observing', 'review-required', 'reviewed'}), None)
                 if current:
                     messages.append('Maintenance change ' + current['id'] + ' at revision ' + revision
-                        + ' is being observed, not proven beneficial. Record explicitly related outcomes only; '
-                        'read the maintenance protocol for observe/operations annotation. Do not run an extra evaluation model.')
+                        + ' is being observed, not proven beneficial. Record only related outcomes. No extra evaluation model.')
+                if announce_policy and sum(len(item) + 1 for item in messages) > 780:
+                    messages.pop(0)
+                    session.pop('seenPolicy', None)
             if history.summary(state['changes'])['automaticChangesPaused']:
                 if state['notified'] != '0' * 64:
                     messages.append('Harness automatic changes paused: a prior change needs review or recovery. '
@@ -748,14 +751,21 @@ class Maintenance:
                     lease = self._claim(state, session_id, bound=True, pending=pending)
                     if lease:
                         reasons = sorted({state['candidates'][key]['reason'] for key in eligible})
-                        messages.append('A bounded Harness maintenance review is due, reasons: ' + ', '.join(reasons) + '. '
-                            'Read .agents/skills/harness/references/maintenance.md. Review only those concerns against current evidence; '
-                            'keep the harness unchanged unless an existing skill needs a justified correction. '
+                        # A review lease and its safety constraints must fit even if a policy
+                        # change or a reload notice is due on the same prompt.
+                        if reload_skills:
+                            session['seenRevision'] = None
+                        messages.clear()
+                        messages.append('Harness maintenance review due: ' + ', '.join(reasons) + '. '
                             f'Review lease {lease["id"]}; deadline {int(lease["deadline"])} UTC Unix seconds. '
-                            'Finish or defer before the user task; do not start a separate model, remove verification, '
-                            'add agents, change permissions or run GPU training. Resolve using harnex maintenance finish. '
-                            'This does not authorize commit/push. If relevant evidence or review time is insufficient, choose deferred. '
+                            'Read .agents/skills/harness/references/maintenance.md and current project skills. '
+                            'Review only these concerns against current evidence. Only justified corrections to existing skills are allowed. '
+                            'No extra model, reduced verification, new agents, permission changes, GPU training or commit/push. '
+                            'Use harnex maintenance finish before the user task. If evidence or review time is insufficient, choose deferred. '
                             'Choose unchanged only after reviewing the concern and finding no justified correction.')
+                        if announce_policy:
+                            messages.append('Project maintenance is auto. Only signal responsibility changes or recurring gaps with --session-ref ' + session_id + '.')
+                            session['seenPolicy'] = policy
                 else:
                     fingerprint = digest(sorted(eligible))
                     if state['notified'] != fingerprint:

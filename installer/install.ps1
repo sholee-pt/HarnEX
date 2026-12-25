@@ -34,6 +34,13 @@ if (-not $DataDir) { $DataDir = Join-Path $env:LOCALAPPDATA 'HarnessCodex' }
 if (-not $BinDir) { $BinDir = Join-Path $env:LOCALAPPDATA 'Programs\HarnessCodex\bin' }
 $DataDir = [IO.Path]::GetFullPath($DataDir)
 $BinDir = [IO.Path]::GetFullPath($BinDir)
+# Use .NET directly when PowerShell 5.1 inherits a PowerShell 7 module path.
+function Get-HarnessDigest([string]$Path) {
+    $hasher = [Security.Cryptography.SHA256]::Create()
+    $stream = [IO.File]::OpenRead($Path)
+    try { return [BitConverter]::ToString($hasher.ComputeHash($stream)).Replace('-', '').ToLowerInvariant() }
+    finally { $stream.Dispose(); $hasher.Dispose() }
+}
 function Assert-HarnessPath([string]$Path) {
     $selected = [IO.Path]::GetFullPath($Path)
     $current = $selected
@@ -126,27 +133,56 @@ function Complete-HarnessStep {
 Write-Host "`nHarnEX installer`n================================`nDetailed log: $installLog"
 Start-HarnessStep '[1/3] Checking installation tools'
 $ownedRuntime = $null
+$freshRuntime = $false
 $defaultRuntime = "$DataDir-runtime"
 $runtimeReference = Join-Path $DataDir 'runtime.json'
+$requestedRuntime = if ($CondaHome) { [IO.Path]::GetFullPath($CondaHome) } else { $defaultRuntime }
 if (Test-Path -LiteralPath $runtimeReference -PathType Leaf) {
     Assert-HarnessPath $runtimeReference
-    $ownedRuntime = (Get-Content -LiteralPath $runtimeReference -Raw -Encoding UTF8 | ConvertFrom-Json).root
+    if ((Get-Item -LiteralPath $runtimeReference -Force).Length -gt 65536) { throw 'Invalid runtime reference size' }
+    $reference = Get-Content -LiteralPath $runtimeReference -Raw -Encoding UTF8 | ConvertFrom-Json
+    $ownedRuntime = $reference.root
+    if ($reference.schema -ne 1 -or $reference.receiptSha256 -cnotmatch '^[a-f0-9]{64}$' -or
+        $ownedRuntime -isnot [string] -or [IO.Path]::GetFullPath($ownedRuntime) -ine $ownedRuntime -or
+        ($CondaHome -and $requestedRuntime -ine $ownedRuntime -and
+         $ownedRuntime -inotmatch ('^' + [regex]::Escape($requestedRuntime) + '\.retry\.[a-f0-9]{32}$'))) {
+        throw 'Invalid or conflicting runtime reference. Existing installation preserved.'
+    }
+    if ($CondaHome) { $CondaHome = $ownedRuntime }
     Assert-HarnessPath $ownedRuntime
-} elseif (-not $CondaHome -and (Test-Path -LiteralPath $defaultRuntime) -and
+    $receipt = Join-Path $ownedRuntime '.harness-runtime-files.json'
+    $marker = Join-Path $ownedRuntime '.harness-runtime-owner'
+    Assert-HarnessPath $receipt
+    Assert-HarnessPath $marker
+    if (-not (Test-Path -LiteralPath (Join-Path $DataDir 'active.json') -PathType Leaf) -or
+        -not (Test-Path -LiteralPath $receipt -PathType Leaf) -or -not (Test-Path -LiteralPath $marker -PathType Leaf) -or
+        (Get-Item -LiteralPath $marker -Force).Length -gt 65536 -or (Get-Item -LiteralPath $receipt -Force).Length -gt 16777216 -or
+        (Get-HarnessDigest $receipt) -cne $reference.receiptSha256 -or
+        [IO.File]::ReadAllText($marker) -cne "harness-codex runtime v1`n$DataDir`n") {
+        throw "Existing runtime could not be verified and was preserved: $ownedRuntime"
+    }
+} elseif (Test-Path -LiteralPath $runtimeReference) {
+    throw "Existing runtime reference preserved: $runtimeReference"
+} elseif ((Test-Path -LiteralPath (Join-Path $requestedRuntime '.harness-runtime-owner')) -and
+          (Test-Path -LiteralPath (Join-Path $DataDir 'active.json'))) {
+    throw 'Active installation is missing its runtime reference. Existing files preserved.'
+} elseif ((Test-Path -LiteralPath $requestedRuntime) -and
+          (-not $CondaHome -or (Test-Path -LiteralPath (Join-Path $requestedRuntime '.harness-runtime-owner'))) -and
           -not (Test-Path -LiteralPath (Join-Path $DataDir 'active.json'))) {
     # An interrupted first install has no inventory. Keep the whole directory
     # separate so a retry never claims files added after the interruption.
-    $marker = Join-Path $defaultRuntime '.harness-runtime-owner'
+    $marker = Join-Path $requestedRuntime '.harness-runtime-owner'
     Assert-HarnessPath $marker
     if (-not (Test-Path -LiteralPath $marker -PathType Leaf) -or
         (Get-Item -LiteralPath $marker -Force).Length -gt 65536 -or
         [IO.File]::ReadAllText($marker) -cne "harness-codex runtime v1`n$DataDir`n") {
-        throw "Existing runtime directory preserved: $defaultRuntime"
+        throw "Existing runtime directory preserved: $requestedRuntime"
     }
-    $notice = "Preserved incomplete HarnEX runtime for review: $defaultRuntime"
+    $notice = "Preserved incomplete HarnEX runtime for review: $requestedRuntime"
     Write-Host $notice
     [IO.File]::AppendAllText($installLog, "$notice`n")
-    $defaultRuntime += '.retry.' + [guid]::NewGuid().ToString('N')
+    $defaultRuntime = $requestedRuntime + '.retry.' + [guid]::NewGuid().ToString('N')
+    if ($CondaHome) { $CondaHome = $defaultRuntime }
 }
 # Do not activate Conda or change the caller's project Python environment.
 $condaCommand = $null
@@ -180,10 +216,7 @@ if (-not $condaCommand) {
             $ProgressPreference = 'SilentlyContinue'
             [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
             Invoke-WebRequest -UseBasicParsing -TimeoutSec 300 -Uri 'https://github.com/conda-forge/miniforge/releases/download/26.5.3-0/Miniforge3-26.5.3-0-Windows-x86_64.exe' -OutFile $download
-            $hasher = [Security.Cryptography.SHA256]::Create()
-            $stream = [IO.File]::OpenRead($download)
-            try { $digest = [BitConverter]::ToString($hasher.ComputeHash($stream)).Replace('-', '').ToLowerInvariant() }
-            finally { $stream.Dispose(); $hasher.Dispose() }
+            $digest = Get-HarnessDigest $download
             if ($digest -cne 'ac05d86a4dbf3094fe112e14d1547a07cb10c6ae04bca274f88f1c09a5549876') {
                 throw 'Miniforge SHA-256 verification failed.'
             }
@@ -198,6 +231,7 @@ if (-not $condaCommand) {
                 throw 'Miniforge installation failed; any partial directory is preserved for review.'
             }
             $ownedRuntime = $CondaHome
+            $freshRuntime = $true
         } finally {
             if (Test-Path -LiteralPath $download) { Remove-Item -LiteralPath $download -Force }
         }
@@ -241,6 +275,7 @@ if (-not $ownedRuntime -and -not $CondaHome -and -not (Test-Path -LiteralPath (J
     $ownedRuntime = $defaultRuntime
     if (Test-Path -LiteralPath $ownedRuntime) { throw "Existing runtime directory preserved: $ownedRuntime" }
     New-Item -ItemType Directory -Path $ownedRuntime -ErrorAction Stop | Out-Null
+    $freshRuntime = $true
 }
 if ($ownedRuntime) {
     Assert-HarnessPath $ownedRuntime
@@ -288,6 +323,7 @@ $previousExpectedPrefix = $env:HARNESS_INSTALL_EXPECTED_PREFIX
 $env:HARNESS_INSTALL_EXPECTED_PREFIX = $expectedEnvironment
 $installArguments = @('run', '--no-capture-output') + $environmentSelector + @($selectedPython, '-B', (Join-Path $SourceRoot 'harness.py'), 'install', '--data-dir', $DataDir, '--bin-dir', $BinDir, '--auto-update', $AutoUpdate, '--existing', $Existing)
 if ($ownedRuntime) { $installArguments += @('--owned-runtime', $ownedRuntime) }
+if ($freshRuntime) { $installArguments += '--fresh-runtime' }
 if ($NoModifyPath) { $installArguments += '--no-modify-path' }
 if ($NoCodexIntegration) { $installArguments += '--no-codex-integration' }
 try {

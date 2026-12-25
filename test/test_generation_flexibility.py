@@ -43,6 +43,70 @@ class InstructionOwnershipTests(unittest.TestCase):
         plan['topology']['boundaries'][0]['readScopes'] = [filename]
         return plan
 
+    def test_write_snapshot_requires_distinct_files_and_an_authorized_replacement(self):
+        """Preserve existing content and replace only a valid phase snapshot on request."""
+        instructions = self.root / 'AGENTS.md'
+        instructions.write_bytes(b'original')
+        other = self.root / 'notes.json'
+        other.write_bytes(b'{"schemaVersion": 1, "files": []}')
+        for target in ('AGENTS.md', 'agents.md', 'notes.json', '.Git/file', '.harness/transaction.json',
+                       '.harness/manifest.json', '.harness/transactions/new/notes.json'):
+            with self.subTest(target=target), self.assertRaises(ValueError):
+                harness_state.write_snapshot(self.root, target, [instructions.name], replace=True)
+        self.assertEqual(instructions.read_bytes(), b'original')
+        self.assertEqual(other.read_bytes(), b'{"schemaVersion": 1, "files": []}')
+        destination = '.harness/phase.json'
+        harness_state.write_snapshot(self.root, destination, [instructions.name])
+        instructions.write_bytes(b'updated')
+        with self.assertRaisesRegex(ValueError, 'exists'):
+            harness_state.write_snapshot(self.root, destination, [instructions.name])
+        harness_state.write_snapshot(self.root, destination, [instructions.name], replace=True)
+        verified = harness_state.verify_snapshot(self.root, destination)
+        self.assertFalse(harness_state.has_conflict(verified['files']))
+
+    def test_undeclared_skill_entry_alias_and_unreadable_artifacts_are_rejected(self):
+        """Enforce the same entry point and owner-read contracts on both platforms."""
+        plan = minimal_plan(self.root)
+        plan['artifacts'].append({'path': '.agents/skills/other/skill.md', 'mode': '0644', 'content': 'undeclared'})
+        with self.assertRaisesRegex(ValueError, 'other/skill.md'):
+            harness_apply.build_application(self.root, plan)
+        for mode in ('0000', '0200', '0355'):
+            with self.assertRaisesRegex(ValueError, 'allow the owner to read'):
+                harness_apply.build_application(self.root, minimal_plan(self.root, skill_mode=mode))
+
+    def test_instruction_capacity_includes_new_pointer_and_all_root_candidates(self):
+        """Count encoded bytes of inactive instructions during planning and final apply."""
+        doc = self.root / 'AGENTS.md'
+        doc.write_bytes(b'a' * 1024)
+        plan = minimal_plan(self.root)
+        app = harness_apply.build_application(self.root, plan)
+        size = len(app['instructionText'].encode('utf-8'))
+        with mock.patch.object(harness_state, 'INSTRUCTION_INSPECTION_LIMIT', size):
+            harness_apply.build_application(self.root, plan)
+            (self.root / 'AGENTS.override.md').write_bytes(b' ')
+            with self.assertRaisesRegex(ValueError, '4 MiB'):
+                harness_apply.build_application(self.root, plan)
+            with self.assertRaisesRegex(ValueError, '4 MiB'):
+                harness_apply.apply_application(app)
+        self.assertEqual(doc.read_bytes(), b'a' * 1024)
+        self.assertFalse((self.root / '.harness').exists())
+
+    def test_oversized_legacy_pointer_is_removable_only_with_verified_ownership(self):
+        """Allow recovery of existing managed excess without lifting future apply limits."""
+        doc = self.root / 'AGENTS.md'
+        user = b'preserve all instructions'
+        doc.write_bytes(user)
+        harness_apply.apply_application(harness_apply.build_application(self.root, minimal_plan(self.root)))
+        original = doc.read_bytes()
+        with mock.patch.object(harness_state, 'INSTRUCTION_INSPECTION_LIMIT', len(user)):
+            self.assertEqual(harness_state.marked_instructions(self.root), [doc.name])
+            doc.write_bytes(original.replace(b'harness:end', b'changed\n<!-- harness:end'))
+            with self.assertRaisesRegex(ValueError, '4 MiB'):
+                harness_state.marked_instructions(self.root)
+            doc.write_bytes(original)
+            lifecycle.remove_project(self.root, source_root=REPO, dry_run=False)
+        self.assertEqual(doc.read_bytes(), user)
+
     def test_fallback_apply_validate_update_and_remove_preserve_user_bytes(self):
         path = self.fallback()
         original = path.read_bytes()

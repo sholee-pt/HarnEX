@@ -177,7 +177,9 @@ quality/cost improvements. Its application deadline is enforced by the helper;
 a hard reasoning-token cap inside the native interactive model is not available.
 Use the separately requested paired evaluator to measure any benefit.
 
-Tool uninstall removes its exact registered hook handler but retains project-local
+Tool uninstall preserves customized events, matchers, timeouts and ambiguous
+duplicates. Resolve these manually after reviewing the reported conflict.
+Uninstall removes its exact registered hook handler but retains project-local
 policies and user-local observations so reinstall can recognize them. `maintenance
 clear --yes` intentionally resets this selected project's observations and disables
 maintenance; it does not touch project files, other projects or native Codex history.

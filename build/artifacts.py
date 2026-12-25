@@ -33,6 +33,17 @@ def render_bootstraps(templates: dict[str, bytes], version: str) -> dict[str, by
     return rendered
 
 
+def windows_metadata(report: dict) -> dict[str, bytes]:
+    """Bind Windows-only installation metadata to the verified source and immutable assets."""
+    windows = {field: report[field] for field in ('runtime', 'version', 'commit', 'developmentBuild', 'files',
+                                                  'windowsArtifact', 'windowsSha256', 'windowsBootstrapSha256')}
+    windows['platforms'] = ['windows']
+    sums = (f"{windows['windowsSha256']}  {windows['windowsArtifact']}\n"
+            f"{windows['windowsBootstrapSha256']}  install_harnex.ps1\n")
+    return {'build-windows.json': (json.dumps(windows, indent=2) + '\n').encode('utf-8'),
+            'SHA256SUMS-windows': sums.encode('utf-8')}
+
+
 def write_artifacts(output: Path, version: str, commit: str | None,
                     files: dict[str, bytes], bootstraps: dict[str, bytes], *, platform: str = 'linux') -> dict:
     if platform not in ('linux', 'both'):
@@ -82,6 +93,9 @@ def write_artifacts(output: Path, version: str, commit: str | None,
     published = {**report, "artifact": artifact.name}
     if platform == 'both':
         published["windowsArtifact"] = windows.name
+        for name, payload in windows_metadata(published).items():
+            with (output / name).open('xb') as stream:
+                stream.write(payload)
     with (output / "build.json").open("x", encoding="utf-8", newline="\n") as stream:
         stream.write(json.dumps(published, indent=2) + "\n")
     return report

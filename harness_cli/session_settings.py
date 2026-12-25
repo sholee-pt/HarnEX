@@ -61,25 +61,27 @@ def automatic(server, deadline, *, resume=False, current=None):
     return {'model': model['model'], 'effort': effort}
 
 
-def model_catalog(server, deadline):
-    models, cursors = {}, set()
+def model_catalog(server, deadline, *, include_hidden=False):
+    """Validate the combined pages with the same catalog contract as the relay."""
+    from .model_routing import catalog_entries
+    models, cursors = [], set()
     cursor = None
     for _ in range(20):
-        params = {'limit': 50, 'includeHidden': False}
+        params = {'limit': 50, 'includeHidden': include_hidden}
         if cursor:
             params['cursor'] = cursor
         page = server.call('model/list', params, timeout=min(30, deadline - time.monotonic()))
-        data = page.get('data')
-        if not isinstance(data, list):
+        data = page.get('data') if isinstance(page, dict) else None
+        if not isinstance(data, list) or len(models) + len(data) > 1000:
             raise ValueError('Codex model catalog is unavailable. Retry with --settings native or --interactive.')
-        for model in data:
-            if not isinstance(model, dict) or not isinstance(model.get('model'), str) or not model['model']:
-                raise ValueError('Codex returned an invalid model catalog; retry with --settings native.')
-            if not model.get('hidden'):
-                models.setdefault(model['model'], model)
+        models.extend(data)
         cursor = page.get('nextCursor')
         if cursor is None:
-            return list(models.values())
+            try:
+                entries = catalog_entries(models)
+            except ValueError as error:
+                raise ValueError(f'{error} Retry with --settings native.') from error
+            return models if include_hidden else list(entries.values())
         if not isinstance(cursor, str) or not cursor or cursor in cursors:
             break
         cursors.add(cursor)

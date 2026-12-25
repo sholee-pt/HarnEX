@@ -280,6 +280,17 @@ class MeasurementTests(unittest.TestCase):
 
 
 class JsonlCaptureTests(unittest.TestCase):
+    def test_windows_managed_native_binary_wins_over_cmd_and_is_used_for_both_checks(self):
+        """Resolve the approved managed executable before consulting any launcher."""
+        executable = str(REPO_ROOT / "fixture codex.exe")
+        environment = {"PATH": "", "HARNESS_EVAL_CODEX_EXE": executable}
+        result = mock.Mock(stdout="--json --ephemeral --ignore-user-config --ignore-rules --sandbox --cd")
+        with mock.patch.object(capture.os, "name", "nt"), mock.patch.object(capture.subprocess, "run", return_value=result) as run:
+            capture.codex_preflight(environment=environment)
+            self.assertEqual([call.args[0][0] for call in run.call_args_list], [executable, executable])
+            with self.assertRaisesRegex(capture.CaptureError, "batch launcher"):
+                capture.resolve_codex("explicit.cmd", environment)
+
     def test_normal_capture_checks_cleanup_instead_of_assuming_success(self):
         popen = subprocess.Popen
         def child(command, **options):

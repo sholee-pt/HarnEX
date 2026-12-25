@@ -192,28 +192,55 @@ def host_key():
     return hashlib.sha256(json.dumps(identity).encode()).hexdigest()
 
 
-def storage(root):
+def host_storage(root):
+    """Locate path-only preferences from releases before directory binding."""
     return checked_path(legacy_storage(root) / 'hosts' / host_key())
+
+
+def storage(root):
+    """Separate a replacement directory from the previous occupant of its path."""
+    info = project_root(root).stat()
+    if not info.st_ino:
+        raise RetrievalSettingsError('Cannot establish project folder identity. Use ordinary source search.')
+    birth = getattr(info, 'st_birthtime_ns', info.st_ctime_ns if os.name == 'nt' else None)
+    identity = hashlib.sha256(json.dumps([info.st_dev, info.st_ino, birth]).encode()).hexdigest()
+    return checked_path(legacy_storage(root) / 'instances' / host_key()[:24] / identity[:32])
+
+
+def previous_workspace(root, folder):
+    """Never inherit positive consent or caches from another or unverified instance."""
+    if any((base / name).exists() for base in (host_storage(root), legacy_storage(root))
+           for name in ('settings.json', 'jev/state.json')):
+        return True
+    return folder.parent.is_dir() and any(item != folder and len(item.name) == 32 for item in folder.parent.iterdir())
+
+
+def _check_workspace(root, folder):
+    """Fence slow index builds and optional follow-up work against folder replacement."""
+    if storage(root) != folder:
+        raise RetrievalSettingsError('Project directory changed. Review the current project and run graft enable again.')
 
 
 def automatic(root, source_root, *, disabled=False):
     """Init convenience; unchanged enabled setups never scan/rebuild here."""
-    settings = _load(checked_path(storage(root) / 'settings.json'))
+    folder = storage(root)
+    settings = _load(checked_path(folder / 'settings.json'))
     if not disabled and settings is None:
-        previous = _load(checked_path(legacy_storage(root) / 'settings.json'))
-        if previous and previous.get('disabledByUser', not previous['enabled']):
-            return {'state': 'disabled', 'guidance': 'Explicit Graft opt-out from the previous local layout preserved.'}
+        if previous_workspace(root, folder):
+            return {'state': 'disabled', 'guidance': 'Project identity changed or is unverified. Review this folder and run harnex graft enable to opt in again.'}
     if not disabled and settings:
         if settings.get('disabledByUser', not settings['enabled']):
             return {'state': 'disabled', 'guidance': 'Explicit Graft opt-out preserved.'}
         skill = checked_path(root / SKILL_PATH)
+        if settings['enabled'] and not skill.is_file():
+            return {'state': 'disabled', 'guidance': 'Retrieval skill missing. Review this folder and run harnex graft enable to restore it.'}
         if settings['enabled'] and settings['skillHash'] == SKILL_HASH and settings.get('skillOwned', True) and skill.is_file() and skill.read_bytes() == SKILL.encode():
             _record_skill(root)
             return {'state': 'enabled', 'guidance': 'Existing setup reused; retrieval refreshes only when queried.'}
     args = SimpleNamespace(project=root, graft_action='disable' if disabled else 'enable',
                            package=Path(settings['package']) if settings and settings['package'] else None,
                            node=settings['node'] if settings and settings['node'] else 'node', timeout=120, json=False)
-    return execute(args, source_root)
+    return execute(args, source_root, expected_folder=folder)
 
 
 def _invoke(source_root, root, cache, settings, action, *, timeout, question='', limit=6, max_chars=12000, advice=False):
@@ -252,11 +279,13 @@ def _invoke(source_root, root, cache, settings, action, *, timeout, question='',
     return result
 
 
-def execute(args, source_root):
+def execute(args, source_root, *, expected_folder=None):
     root = project_root(args.project)
     if not root.is_dir() or any(part.casefold() == '.git' for part in root.parts):
         raise ValueError('--project must be an existing project directory outside Git metadata.')
     folder = storage(root)
+    if expected_folder is not None and folder != expected_folder:
+        raise RetrievalSettingsError('Project directory changed during automatic retrieval setup.')
     state_path = checked_path(folder / 'settings.json')
     cache = checked_path(folder / 'graph')
     skill = checked_path(root / SKILL_PATH)
@@ -267,10 +296,16 @@ def execute(args, source_root):
                   'indexed': (cache / 'harness-ready.json').is_file(), 'mode': 'local-structural',
                   'skillInstalled': bool(settings and settings.get('skillOwned', True) and skill.is_file() and skill.read_bytes() == SKILL.encode())}
         result['skillUpgradeRequired'] = bool(settings and settings['skillHash'] != SKILL_HASH)
+        result['ready'] = result['enabled'] and result['skillInstalled'] and not result['skillUpgradeRequired']
+        if result['enabled'] and not result['ready']:
+            result['guidance'] = 'Review the missing, changed or outdated retrieval skill before running harnex graft enable.'
         result['externalSources'] = (settings or {}).get('externalSources', {})
+        if settings is None and previous_workspace(root, folder):
+            result['guidance'] = 'Prior settings were preserved separately. Review this folder and run harnex graft enable before registering sources again.'
     elif action in {'add', 'remove'}:
         from .graft_sources import select, collect, valid_sources
         with _settings_lock(folder):
+            _check_workspace(root, folder)
             settings = _settings_or_new(state_path)
             if not settings['enabled']:
                 raise ValueError('Enable project retrieval before registering external sources.')
@@ -293,6 +328,7 @@ def execute(args, source_root):
                   'guidance': 'Only registered sources are queried. External snapshots refresh on the next query; originals are never modified.'}
     elif action == 'disable':
         with _settings_lock(folder):
+            _check_workspace(root, folder)
             settings = _settings_or_new(state_path)
             original = skill.stat() if settings.get('skillOwned', True) and skill.is_file() else None
             before = skill.read_bytes() if original is not None else None
@@ -316,13 +352,16 @@ def execute(args, source_root):
             raise ValueError('Retrieval limits must be timeout 0-240s, results 1-20, characters 512-64000.')
         if action == 'enable':
             with _settings_lock(folder):
+                _check_workspace(root, folder)
                 previous = _settings_or_new(state_path)
                 from .workspace_context import retrieval_owned
                 legacy = _load(checked_path(legacy_storage(root) / 'settings.json'))
+                prior = _load(checked_path(host_storage(root) / 'settings.json')) if not previous.get('skillOwned', True) else None
                 digest = hashlib.sha256(skill.read_bytes()).hexdigest() if skill.is_file() else None
                 if (digest in (SKILL_HASH, LEGACY_SKILL_HASH)
                         and (getattr(args, 'adopt_skill', False) or retrieval_owned(root, digest)
-                             or legacy and legacy.get('skillOwned', True) and legacy['skillHash'] == digest)):
+                             or any(record and record.get('skillOwned', True) and record['skillHash'] == digest
+                                    for record in (legacy, prior)))):
                     previous['skillOwned'] = True
                     previous['skillHash'] = digest
                 _check_skill(skill, previous)
@@ -343,19 +382,26 @@ def execute(args, source_root):
                 settings['revision'] = previous['revision']
         elif not settings or not settings['enabled']:
             raise ValueError('Graft is disabled for this project; continue with ordinary source search.')
+        else:
+            _check_skill(skill, settings)
+            if not skill.is_file() or settings['skillHash'] != SKILL_HASH:
+                raise ValueError('Retrieval skill missing or outdated. Review this folder and run harnex graft enable.')
         if action == 'query' and (not args.question.strip() or len(args.question) > 8000 or '\0' in args.question):
             raise ValueError('Retrieval question must contain 1-8000 characters without NUL.')
         from . import jev
         advice = action == 'query' and jev.enabled(root)
         started = time.monotonic()
         limit = getattr(args, 'limit', 6)
+        _check_workspace(root, folder)
         result = _invoke(source_root, root, cache, settings, action,
                          timeout=args.timeout, question=getattr(args, 'question', ''),
                          limit=limit, max_chars=getattr(args, 'max_chars', 12000), advice=advice)
+        _check_workspace(root, folder)
         candidates = result.pop('candidates', None)
         if advice:
             try:
                 with _settings_lock(folder):
+                    _check_workspace(root, folder)
                     current = _load(state_path)
                     observation = (jev.advise(root, args.question, candidates) if current == settings and current['enabled']
                                    else {'state': 'preferences-changed'})
@@ -369,6 +415,7 @@ def execute(args, source_root):
                     result['text'] = hint + result['text']
         if action == 'enable':
             with _settings_lock(folder):
+                _check_workspace(root, folder)
                 current = _load(state_path)
                 if current != previous:
                     return {'state': 'superseded', 'enabled': bool(current and current['enabled']),
@@ -414,6 +461,7 @@ def execute(args, source_root):
             # External snippets never enter Jev's separately enabled network advice.
             try:
                 with _settings_lock(folder):
+                    _check_workspace(root, folder)
                     if _load(state_path) != settings:
                         raise ValueError('Retrieval preferences changed during the query; repeat if needed.')
                     remaining = args.timeout - (time.monotonic() - started)
@@ -426,6 +474,7 @@ def execute(args, source_root):
                 if len(result['text']) + len(notice) <= args.max_chars:
                     result['text'] += notice
     if action == 'query':
+        _check_workspace(root, folder)
         external_limit = max(1, args.limit // 2) if settings.get('externalSources') else 0
         result['limits'] = {'projectHits': args.limit, 'externalHits': external_limit,
                             'totalHits': args.limit + external_limit, 'characters': args.max_chars}

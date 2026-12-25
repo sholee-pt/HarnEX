@@ -145,6 +145,10 @@ def display(report, root, version):
     rows = [f'Project: {root.name}', f'Directory: {root}',
             'Project harness: ' + report['state'], 'Generator: ' + report.get('generator', 'unknown'), '']
     integration = report.get('codexIntegration', {})
+    if report.get('instructionBudget'):
+        rows.append(ui.instruction_notice(report))
+    if graph.get('guidance'):
+        rows.append(graph['guidance'])
     if integration:
         rows.append('Codex integration: ' + integration.get('state', 'unknown'))
         if integration.get('error'):
@@ -156,7 +160,7 @@ def display(report, root, version):
              'Adaptive evidence setting: ' + ('unavailable' if 'enabled' not in routing_state else 'on' if routing_state['enabled'] else 'off'),
              'Session model / Auto selection: not observed here; inspect /model.',
              'Jev: ' + str(jev_state.get('mode', 'unavailable')) + ' | credential: ' + ('available' if jev_state.get('keyAvailable') else 'unavailable') + ' | connection: not tested',
-             'Graft: ' + ('unavailable' if 'enabled' not in graph else 'on' if graph['enabled'] else 'off') + ' | index: ' + ('present; freshness not checked' if graph.get('indexed') else 'not confirmed'),
+             'Graft: ' + ('unavailable' if 'enabled' not in graph else 'off' if not graph['enabled'] else 'on' if graph.get('ready', True) else 'paused; check graft status') + ' | index: ' + ('present; freshness not checked' if graph.get('indexed') else 'not confirmed'),
              'Hooks: ' + str(hooks.get('state', 'unavailable')) + ' | definitions: ' + str(hooks.get('definitions', 'unknown')) + '/' + str(hooks.get('expectedDefinitions', len(maintenance.EVENTS))),
              'Hook trust: ' + str(hooks.get('trust', 'unconfirmed')) + ' | recorded matches: ' + str(hooks.get('recordedTrustMatches', 'unknown')),
              'Native hook policy/trust and live execution: not tested here.', '',

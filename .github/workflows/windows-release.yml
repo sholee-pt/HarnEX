@@ -71,6 +71,9 @@ jobs:
         timeout-minutes: 20
         working-directory: validation
         run: conda run --no-capture-output -n harness python -B -m unittest discover -s test -v
+      - name: Measure offline status on synthetic projects
+        working-directory: validation
+        run: conda run -n harness python -B test/integration/measure_startup.py --output "$RUNNER_TEMP/windows-startup.json"
       - name: Verify the interpreter and previous version upgrade
         timeout-minutes: 15
         working-directory: validation
@@ -90,6 +93,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: ./test/integration/verify_windows_install.ps1 -Dist "$env:RUNNER_TEMP/windows-dist" -Cold -Evidence "$env:RUNNER_TEMP/windows-official-relay.json"
+      - name: Verify public v0.36.4-beta migration with reuse in a fresh PowerShell
+        timeout-minutes: 30
+        shell: pwsh
+        working-directory: validation
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./test/integration/verify_windows_install.ps1 -Dist "$env:RUNNER_TEMP/windows-dist" -Cold -UpgradeFromPublic -Evidence "$env:RUNNER_TEMP/windows-public-migration.json"
       - name: Recheck both source checkouts after Windows verification
         run: |
           test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
@@ -119,11 +129,19 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ inputs.source_commit }}
+          path: source
+          persist-credentials: false
+      - uses: actions/checkout@v7.0.1
+        with:
+          path: validation
+          persist-credentials: false
       - uses: conda-incubator/setup-miniconda@v4.0.1
         with:
           activate-environment: harness
           auto-activate: false
-          environment-file: environment.yml
+          environment-file: source/environment.yml
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
         with:
           name: verified-windows-release
@@ -134,8 +152,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           SOURCE_COMMIT: ${{ inputs.source_commit }}
         run: |
-          conda run -n harness python -B -m unittest discover -s test -p test_windows_release.py -v
-          conda run -n harness python -B build/windows_release.py --dist "$RUNNER_TEMP/windows-dist" --commit "$SOURCE_COMMIT" --repository "$GITHUB_REPOSITORY"
+          (cd validation && conda run -n harness python -B -m unittest discover -s test -p test_windows_release.py -v)
+          (cd source && conda run -n harness python -B build/windows_release.py --dist "$RUNNER_TEMP/windows-dist" --commit "$SOURCE_COMMIT" --repository "$GITHUB_REPOSITORY")
 
   result:
     if: always()

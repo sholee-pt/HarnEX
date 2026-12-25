@@ -14,7 +14,7 @@ import time
 from types import SimpleNamespace
 
 from .locking import process_alive, state_lock
-from .graft import _load, _save, _settings_lock, legacy_storage, storage
+from .graft import _load, _save, _settings_lock, previous_workspace, storage
 from .paths import checked_path, project_root
 from .jev_auth import resolve
 
@@ -123,16 +123,15 @@ def _result(state):
 
 def automatic(root, source_root):
     """Init enables shadow advice once; existing preferences and observations survive."""
-    if _read(_path(root)) is None:
-        previous = _read(checked_path(legacy_storage(root) / 'jev' / 'state.json'))
-        if previous and previous['mode'] == 'off':
-            return {**_result(previous), 'state': 'off',
-                    'guidance': 'Explicit Jev opt-out from the previous local layout preserved; use jev enable to change it.'}
+    path = _path(root)
+    if _read(path) is None:
+        if previous_workspace(root, path.parent.parent):
+            return {'state': 'off', 'mode': 'off', 'guidance': 'Project identity changed or is unverified. Use harnex jev enable to opt in again.'}
         graft = _load(checked_path(storage(root) / 'settings.json'))
         if not graft or not graft['enabled']:
             return {'state': 'unavailable', 'guidance': 'Jev setup requires enabled Graft; ordinary search remains available.'}
     args = SimpleNamespace(project=root, jev_action='enable', mode='shadow', model=MODEL, daily_calls=20)
-    result = execute(args, source_root, preserve_existing=True)
+    result = execute(args, source_root, preserve_existing=True, expected_path=path)
     result['state'] = result['mode']
     if result['mode'] == 'off':
         result['guidance'] = 'Explicit Jev opt-out preserved; use jev enable to change it.'
@@ -143,23 +142,27 @@ def automatic(root, source_root):
     return result
 
 
-def execute(args, source_root, *, preserve_existing=False):
+def execute(args, source_root, *, preserve_existing=False, expected_path=None):
     root = project_root(args.project)
     if not root.is_dir() or any(part.casefold() == '.git' for part in root.parts):
         raise ValueError('Choose an existing project outside Git metadata')
     path = _path(root)
+    if expected_path is not None and path != expected_path:
+        raise ValueError('Project directory changed during automatic Jev setup.')
     state = _read(path)
     if preserve_existing and state is not None:
         return _result(state)
     action = args.jev_action
     if action != 'status':
         if action == 'enable':
-            graft = _load(checked_path(storage(root) / 'settings.json'))
+            graft = _load(checked_path(path.parent.parent / 'settings.json'))
             if not graft or not graft['enabled']:
                 raise ValueError('Enable Graft for this project first')
             if not re.fullmatch(r'jev-\d+\.\d+\.\d+', args.model) or not 1 <= args.daily_calls <= 100:
                 raise ValueError('Use a versioned Jev model and daily calls from 1 to 100')
             with _settings_lock(path.parent):
+                if path != _path(root):
+                    raise ValueError('Project directory changed during Jev setup.')
                 if _read(path) is None:
                     if path.parent.exists():
                         raise ValueError('Unowned Jev directory; preserved')
@@ -273,7 +276,7 @@ def advise(root, question, candidates):
             return {'state': 'ineligible'}
         with _lock(path.parent):
             state = _read(path)
-            if state['mode'] == 'off':
+            if path != _path(root) or not state or state['mode'] == 'off':
                 return {'state': 'disabled'}
             payload['model'] = state['model']
             identity = hmac.new(bytes.fromhex(state['secret']), json.dumps(payload, sort_keys=True).encode(), hashlib.sha256).hexdigest()
@@ -283,7 +286,7 @@ def advise(root, question, candidates):
             if cached:
                 state['metrics']['cacheHits'] += 1
             else:
-                if not resolve():
+                if path != _path(root) or not resolve():
                     return {'state': 'key-unavailable'}
                 if now < state['backoffUntil']:
                     return {'state': 'cooldown'}
@@ -295,6 +298,8 @@ def advise(root, question, candidates):
                 state['callsToday'] += 1
                 state['metrics']['calls'] += 1
                 _save(path, state)  # Reserve budget even if the child is interrupted.
+                if path != _path(root):
+                    return {'state': 'preferences-changed'}
                 start = time.monotonic()
                 try:
                     scores, usage = _answers(_request(payload), payload)

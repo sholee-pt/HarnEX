@@ -179,7 +179,10 @@ def install_hooks(source_root, *, codex_home=None, tool_home=None):
         found = False
         for group in groups:
             for handler in group['hooks']:
-                if isinstance(handler, dict) and handler.get('command') and handler.get('command') in {command, previous} and handler.get('type') == 'command':
+                if isinstance(handler, dict) and handler.get('command') in (command, previous) and handler.get('command'):
+                    if (not previous or found or set(group) != {'hooks'}
+                            or handler != hook_definition(event, handler['command'])):
+                        raise ValueError('Conflicting or customized maintenance hooks were preserved. Review /hooks before installing.')
                     handler['command'] = command
                     found = True
         if not found:
@@ -199,8 +202,7 @@ def install_hooks(source_root, *, codex_home=None, tool_home=None):
             raise ValueError('Hook ownership changed during installation; concurrent edits preserved')
         if _hook_snapshot(path) != original:
             raise ValueError('Hook settings changed during installation; concurrent edits preserved')
-        # Publish handlers before replacing their receipt. If the process dies,
-        # retry can recognize the exact new command while retaining old ownership.
+        # On migration the previous receipt identifies the command being replaced.
         for target, content, before_bytes in changes:
             _write_json(target, content, expected=before_bytes)
     except BaseException:
@@ -264,18 +266,28 @@ def removal_plan(data_root, *, codex_home=None, installed=None):
     if not isinstance(value, dict) or not isinstance(value.get('hooks', {}), dict):
         raise ValueError('Existing hooks are malformed; preserve them')
     removed = 0
+    preserved = []
     for event, groups in value.get('hooks', {}).items():
         if not isinstance(groups, list):
             raise ValueError('Existing hook groups are malformed')
-        for group in list(groups):
+        matches = []
+        for group in groups:
             if not isinstance(group, dict) or not isinstance(group.get('hooks'), list):
                 raise ValueError('Existing hook handlers are malformed')
-            before = group['hooks']
-            group['hooks'] = [handler for handler in before if not
-                              (isinstance(handler, dict) and handler.get('type') == 'command' and handler.get('command') == expected)]
-            removed += len(before) - len(group['hooks'])
-            if before and not group['hooks']:
+            for handler in group['hooks']:
+                if isinstance(handler, dict) and handler.get('command') == expected:
+                    if event in EVENTS and set(group) == {'hooks'} and handler == hook_definition(event, expected):
+                        matches.append((group, handler))
+                    else:
+                        preserved.append(event)
+        if len(matches) == 1:
+            group, handler = matches[0]
+            group['hooks'].remove(handler)
+            removed += 1
+            if not group['hooks']:
                 groups.remove(group)
+        elif matches:
+            preserved.append(event)
     changes = [(path, original, encoded(value) if removed else original)]
     warnings = []
     if saved.get('trust'):
@@ -285,6 +297,8 @@ def removal_plan(data_root, *, codex_home=None, installed=None):
         changes.append((config, before, after))
     else:
         warnings.append('No recorded automatic trust changes; existing native trust settings are preserved.')
+    if preserved:
+        warnings.append('Customized or duplicate hook definitions were preserved in hooks.json. Review /hooks for stale HarnEX commands after removal.')
     changes.append((receipt, original_receipt, None))
     return {'state': 'remove', 'handlers': removed, 'changes': changes, 'warnings': warnings}
 

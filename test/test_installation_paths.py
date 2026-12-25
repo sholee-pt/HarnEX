@@ -91,7 +91,16 @@ class InstallationPathTests(unittest.TestCase):
         other = str(self.base / 'unrelated-environment') + '\r\n'
         registration.write_bytes((str(prefix) + '\r\n' + other).encode())
         with mock.patch.object(sys, 'prefix', str(prefix)), mock.patch.object(footprint, 'user_home', return_value=self.mount):
-            footprint.record(runtime, self.data)
+            # This synthetic installation already has active metadata. Simulate
+            # the installer's separate preflight before the tool is activated.
+            active = self.data / 'active.json'
+            previous = active.read_bytes()
+            active.unlink()
+            try:
+                prepared = footprint.record(runtime, self.data, fresh=True, attach=False)
+            finally:
+                active.write_bytes(previous)
+            footprint.record(runtime, self.data, prepared=prepared)
         before = (runtime / footprint.RECEIPT).read_bytes()
         new = self.move()
         runtime = new / 'share/tool-runtime'
@@ -193,7 +202,8 @@ class HookExecutionTests(unittest.TestCase):
 
 class ShellEntrypointTests(unittest.TestCase):
     def test_real_shell_resolves_moved_layout_and_preserves_literal_arguments(self):
-        bash = shutil.which('bash') or ('C:/Program Files/Git/bin/bash.exe' if os.name == 'nt' else None)
+        git_bash = Path(os.environ.get('ProgramFiles', 'C:/Program Files')) / 'Git/bin/bash.exe'
+        bash = str(git_bash) if os.name == 'nt' and git_bash.is_file() else shutil.which('bash')
         if not bash or not Path(bash).is_file():
             self.skipTest('Bash is unavailable')
         class Location(PurePosixPath):

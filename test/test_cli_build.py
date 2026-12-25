@@ -18,7 +18,7 @@ import zipfile
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
-from build import build_release, release_publish, source as build_source
+from build import build_release, release_publish, source as build_source, windows_release
 from harness_cli import distribution as dist
 
 
@@ -118,6 +118,13 @@ class ReleaseBuildTests(unittest.TestCase):
         self.assertIn("$version = '" + self.version + "'\n", bootstrap.read_text())
         self.assertIn('HarnEX ' + self.version + ' Windows installer.', bootstrap.read_text())
         self.assertEqual(report['windowsBootstrapSha256'], hashlib.sha256(bootstrap.read_bytes()).hexdigest())
+        linux = self.base / 'published'
+        build_release.build(self.root, linux)
+        with mock.patch.object(windows_release, '__file__', str(self.root / 'build/windows_release.py')):
+            merged, _, additions = windows_release.prepare(self.output, linux, self.commit)
+        self.assertEqual(set(additions), {bootstrap.name, windows.name})
+        for name, payload in windows_release.windows_metadata(merged).items():
+            self.assertEqual((self.output / name).read_bytes(), payload)
         metadata = json.loads(files["_release.json"])
         self.assertEqual(metadata, {"runtime": "codex", "version": self.version, "commit": self.commit,
                                     "branch": f"v{self.version}", "sourceContract": dist.SOURCE_CONTRACT})

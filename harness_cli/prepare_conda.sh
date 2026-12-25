@@ -35,37 +35,35 @@ environment_selector=(-n harness)
 # A fresh tool gets an exact prefix. Never create by a name that could select
 # and remove an environment belonging to another Conda installation.
 if [[ ! -f "$data_directory/active.json" || -f "$data_directory/runtime.json" || -f "$runtime_root/.harness-runtime-owner" ]]; then
-  for managed in "$runtime_root/conda" "$runtime_root/envs" "$runtime_root/envs/harness" "$runtime_root/envs/harness/conda-meta" "$runtime_root/envs/harness/conda-meta/history"; do
+  for managed in "$runtime_root/conda" "$runtime_root/envs" "$runtime_root/envs/harness" "$runtime_root/envs/harness/conda-meta" "$runtime_root/envs/harness/conda-meta/history" "$runtime_root/.harness-runtime-files.json" "$data_directory/active.json" "$data_directory/runtime.json"; do
     [[ ! -L "$managed" ]] || runtime_error "Runtime path is a symlink; preserved: $managed"
   done
+  environment_selector=(--prefix "$runtime_root/envs/harness")
+  owned_runtime=(--owned-runtime "$runtime_root")
   if [[ -e "$runtime_root" || -L "$runtime_root" ]]; then
     [[ ! -L "$runtime_root" && -d "$runtime_root" && ! -L "$runtime_root/.harness-runtime-owner" && -f "$runtime_root/.harness-runtime-owner" ]] || runtime_error "Unowned or redirected runtime directory preserved: $runtime_root"
     expected=$(printf 'harness-codex runtime v1\n%s\n' "$data_directory")
-    if [[ $(cat -- "$runtime_root/.harness-runtime-owner") != "$expected" ]]; then
-      # A shared home can have a different mount prefix on another server.
-      # Validate recorded ownership through current source; never rewrite Conda.
-      [[ -f "$data_directory/active.json" && -f "$data_directory/runtime.json" && -f "$runtime_root/envs/harness/conda-meta/history" ]] || runtime_error "Runtime ownership does not match this installation; preserved: $runtime_root"
-      timeout 10 "$runtime_root/envs/harness/bin/python" -B -c 'import sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); from harness_cli import distribution, footprint; footprint.inspect(distribution._read_json(Path(sys.argv[2]) / "runtime.json"), Path(sys.argv[2]))' "$source_dir" "$data_directory" >> "$install_log" 2>&1 || { printf 'Moved runtime could not be verified; preserve it and review the installation log.\n' >&2; exit 1; }
+    if [[ -f "$data_directory/active.json" && -f "$data_directory/runtime.json" && -f "$runtime_root/.harness-runtime-files.json" && -f "$runtime_root/envs/harness/conda-meta/history" ]]; then
+      # Check the existing reference before any dependency installation, including on a moved mount.
+      resolved_python=$(realpath -e -- "$runtime_root/envs/harness/bin/python") || runtime_error "Existing runtime interpreter is missing; preserved: $runtime_root"
+      [[ "$resolved_python" == "$runtime_root/envs/harness/"* ]] || runtime_error "Selected Python resolves outside its environment; installation stopped."
+      timeout 30 "$runtime_root/envs/harness/bin/python" -B -c 'import sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); from harness_cli import footprint; footprint.record(Path(sys.argv[3]), Path(sys.argv[2]), attach=False)' "$source_dir" "$data_directory" "$runtime_root" >> "$install_log" 2>&1 || runtime_error "Existing runtime could not be verified; preserved: $runtime_root"
+    else
+      [[ $(cat -- "$runtime_root/.harness-runtime-owner") == "$expected" ]] || runtime_error "Runtime ownership does not match this installation; preserved: $runtime_root"
+      # Conda history can exist before a failed first install has sealed its inventory.
+      for recorded in "$data_directory/active.json" "$data_directory/runtime.json" "$data_directory/.install.lock"; do
+        [[ ! -e "$recorded" && ! -L "$recorded" ]] || runtime_error "Incomplete runtime belongs to an existing installation; preserved: $runtime_root. Inspect $recorded before repairing."
+      done
+      recovery=$(mktemp -d "$runtime_root.recovery.XXXXXXXX")
+      mv -T -- "$runtime_root" "$recovery/runtime"
+      printf 'Preserved incomplete HarnEX runtime: %s\n' "$recovery/runtime" >> "$install_log"
     fi
-  else
-    runtime_parent=$(dirname -- "$runtime_root")
-    if [[ ! -d "$runtime_parent" ]]; then mkdir -p -- "$runtime_parent"; fi
-    mkdir -- "$runtime_root"
-    printf 'harness-codex runtime v1\n%s\n' "$data_directory" > "$runtime_root/.harness-runtime-owner"
   fi
-  environment_selector=(--prefix "$runtime_root/envs/harness")
-  owned_runtime=(--owned-runtime "$runtime_root")
-  if [[ ! -f "$runtime_root/envs/harness/conda-meta/history" && ( -e "$runtime_root/envs/harness" || -e "$runtime_root/.harness-runtime-files.json" || -L "$runtime_root/.harness-runtime-files.json" || ( -e "$runtime_root/conda" && ! -x "$runtime_root/conda/bin/conda" ) ) ]]; then
-    # Uninstall deliberately retains unknown files. Preserve the entire orphan
-    # (including its old receipt) outside the fresh runtime before recreating it.
-    for recorded in "$data_directory/active.json" "$data_directory/runtime.json" "$data_directory/.install.lock"; do
-      [[ ! -e "$recorded" && ! -L "$recorded" ]] || runtime_error "Incomplete runtime belongs to an existing installation; preserved: $runtime_root. Missing Conda history; inspect $recorded before repairing."
-    done
-    recovery=$(mktemp -d "$runtime_root.recovery.XXXXXXXX")
-    mv -T -- "$runtime_root" "$recovery/runtime"
-    printf 'Preserved incomplete HarnEX runtime: %s\n' "$recovery/runtime" >> "$install_log"
+  if [[ ! -e "$runtime_root" ]]; then
+    [[ ! -e "$data_directory/runtime.json" ]] || runtime_error "Recorded runtime is missing; preserve installation metadata for repair."
     mkdir -- "$runtime_root"
     printf 'harness-codex runtime v1\n%s\n' "$data_directory" > "$runtime_root/.harness-runtime-owner"
+    owned_runtime+=(--fresh-runtime)
   fi
 fi
 direct_runtime=false

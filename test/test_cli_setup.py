@@ -90,11 +90,29 @@ esac
         self.assertFalse((self.runtime / '.harness-runtime-files.json').exists())
         self.assertIn('Preserved incomplete HarnEX runtime:', result.stdout)
         self.assertIn(self.posix(backups[0] / 'runtime'), log)
+        # The fixture interpreter exits without writing the real installation records.
+        for metadata in (self.data / 'active.json', self.data / 'runtime.json', self.runtime / footprint.RECEIPT):
+            metadata.write_text('{}')
         result, log = self.install()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr + log)
         self.assertEqual(list(self.base.glob('tool data-runtime.recovery.*')), backups)
         self.assertEqual((self.base / 'manager-calls').read_text().count('create '), 1)
         self.assertEqual(files(backups[0] / 'runtime'), before)
+
+    def test_conda_history_without_sealed_inventory_is_preserved_before_retry(self):
+        """Keep user files written after an interrupted dependency installation."""
+        (self.runtime / footprint.RECEIPT).unlink()
+        (self.prefix / 'conda-meta').mkdir()
+        (self.prefix / 'conda-meta/history').touch()
+        (self.prefix / 'bin').mkdir()
+        self.script(self.prefix / 'bin/python', 'exit 84')
+        before = files(self.runtime)
+        result, log = self.install()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr + log)
+        backup = next(self.base.glob('tool data-runtime.recovery.*'))
+        self.assertEqual(files(backup / 'runtime'), before)
+        self.assertFalse((self.prefix / 'user-file').exists())
+        self.assertEqual((self.base / 'manager-calls').read_text().count('create '), 1)
 
     @unittest.skipUnless(os.name == 'posix', 'Requires POSIX parent aliases')
     def test_parent_alias_and_trailing_dot_keep_correct_runtime_boundary(self):
@@ -368,7 +386,7 @@ class RuntimeOwnershipTests(unittest.TestCase):
         self.other = self.base / 'other'
         self.profile.write_bytes((str(self.other) + '\r\n' + str(self.prefix) + '\r\n').encode())
         with mock.patch.object(sys, 'prefix', str(self.prefix)), mock.patch.object(Path, 'home', return_value=self.home):
-            self.reference = footprint.record(self.runtime, self.data)
+            self.reference = footprint.record(self.runtime, self.data, fresh=True)
 
     def plan(self):
         return footprint.inspect(self.reference, self.data)
@@ -394,10 +412,10 @@ class RuntimeOwnershipTests(unittest.TestCase):
         with self.assertRaisesRegex(dist.DistributionError, 'metadata is too large'):
             dist._read_json(receipt)
         with mock.patch.object(sys, 'prefix', str(self.prefix)):
-            self.assertEqual(footprint.record(self.runtime, self.data, attach=False), self.reference)
+            self.assertEqual(footprint.record(self.runtime, self.data, attach=False, prepared=self.reference), self.reference)
             self.assertFalse(self.data.exists(), 'Preflight must not publish CLI state')
             self.data.mkdir()
-            self.assertEqual(footprint.record(self.runtime, self.data), self.reference)
+            self.assertEqual(footprint.record(self.runtime, self.data, prepared=self.reference), self.reference)
             self.assertEqual(footprint.record(self.runtime, self.data), self.reference)
         self.assertEqual((receipt.read_bytes(), receipt.stat().st_mtime_ns), before)
         self.assertEqual(footprint.cleanup(self.plan()), [])
@@ -426,7 +444,7 @@ class RuntimeOwnershipTests(unittest.TestCase):
         for name in ('con', 'native:package.'):
             (prefix / name).write_bytes(b'native package file')
         with mock.patch.object(sys, 'prefix', str(prefix)), mock.patch.object(Path, 'home', return_value=self.home):
-            reference = footprint.record(runtime, data, attach=False)
+            reference = footprint.record(runtime, data, attach=False, fresh=True)
         plan = footprint.inspect(reference, data)
         self.assertIn('envs/harness/native:package.', plan['files'])
         self.assertFalse(data.exists(), 'Runtime validation must precede CLI state creation')
@@ -463,6 +481,40 @@ class RuntimeOwnershipTests(unittest.TestCase):
             footprint.record(self.runtime, self.data)
         self.assertEqual(files(self.runtime), before)
 
+    def test_preflight_never_reseals_changed_inventory(self):
+        """Reject drift before activation and again when attaching the receipt."""
+        receipt = self.runtime / footprint.RECEIPT
+        receipt.write_bytes(receipt.read_bytes() + b'\n')
+        before = files(self.runtime), files(self.data)
+        with mock.patch.object(sys, 'prefix', str(self.prefix)):
+            for attach in (False, True):
+                with self.assertRaisesRegex(ValueError, 'receipt changed'):
+                    footprint.record(self.runtime, self.data, attach=attach)
+            self.assertEqual((files(self.runtime), files(self.data)), before)
+            (self.data / 'runtime.json').unlink()
+            with self.assertRaisesRegex(ValueError, 'receipt changed'):
+                footprint.record(self.runtime, self.data, prepared=self.reference)
+            with self.assertRaisesRegex(ValueError, 'no trusted'):
+                footprint.record(self.runtime, self.data)
+            receipt.unlink()
+            with self.assertRaisesRegex(ValueError, 'no trusted'):
+                footprint.record(self.runtime, self.data, attach=False)
+            self.assertFalse(receipt.exists())
+            self.assertFalse((self.data / 'runtime.json').exists())
+
+    def test_marker_only_interrupted_runtime_does_not_own_external_files(self):
+        """Do not infer ownership from history, an active tool or orphaned markers."""
+        (self.runtime / footprint.RECEIPT).unlink()
+        (self.data / 'runtime.json').unlink()
+        (self.prefix / 'conda-meta').mkdir()
+        (self.prefix / 'conda-meta/history').touch()
+        (self.prefix / 'user-file-preserve.txt').write_text('external')
+        before = files(self.runtime)
+        with mock.patch.object(sys, 'prefix', str(self.prefix)), self.assertRaisesRegex(ValueError, 'no trusted'):
+            footprint.record(self.runtime, self.data, attach=False)
+        self.assertEqual(files(self.runtime), before)
+        self.assertFalse((self.data / 'runtime.json').exists())
+
     def windows_cleanup(self):
         plan = {**self.plan(), 'waitPid': 2147483647}
         job = self.base / 'job'
@@ -494,7 +546,7 @@ class RuntimeOwnershipTests(unittest.TestCase):
         (self.runtime / footprint.RECEIPT).unlink()
         (self.data / 'runtime.json').unlink()
         with mock.patch.object(sys, 'prefix', str(self.prefix)), mock.patch.object(Path, 'home', return_value=self.home):
-            self.reference = footprint.record(self.runtime, self.data)
+            self.reference = footprint.record(self.runtime, self.data, fresh=True)
         (self.prefix / 'python.fixture').chmod(0o444)
         job = self.windows_cleanup()
         self.assertFalse(self.runtime.exists())

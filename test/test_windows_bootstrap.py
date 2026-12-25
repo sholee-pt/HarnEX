@@ -20,14 +20,14 @@ class WindowsBootstrapTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.base = Path(temp.name)
         self.marker = self.base / 'executed.txt'
-        self.archive = self.base / 'harness-codex-0.38.0-beta-windows.zip'
-        self.sums = self.base / 'SHA256SUMS'
+        self.archive = self.base / 'harness-codex-0.39.0-beta-windows.zip'
+        self.sums = self.base / 'SHA256SUMS-windows'
 
     def build(self, extra=()):
         self.marker.unlink(missing_ok=True)
         with zipfile.ZipFile(self.archive, 'w') as archive:
-            archive.writestr('harness-codex-0.38.0-beta/harness.py', '# fixture')
-            archive.writestr('harness-codex-0.38.0-beta/install.ps1',
+            archive.writestr('harness-codex-0.39.0-beta/harness.py', '# fixture')
+            archive.writestr('harness-codex-0.39.0-beta/install.ps1',
                              "param($SourceRoot, $AutoUpdate, $NoModifyPath, $BinDir, $NoCodexIntegration)\n"
                              "[IO.File]::WriteAllText($env:TEST_MARKER, $BinDir + '|' + $AutoUpdate + '|' + $NoModifyPath + '|' + $NoCodexIntegration)\n")
             for name, data in extra:
@@ -44,7 +44,7 @@ class WindowsBootstrapTests(unittest.TestCase):
 $ErrorActionPreference = 'Stop'
 function Invoke-WebRequest {
     param($Uri, $OutFile, [switch]$UseBasicParsing, $TimeoutSec)
-    if ($Uri -notlike 'https://github.com/sholee-pt/HarnEX/releases/download/v0.38.0-beta/*') { throw 'Unexpected network request' }
+    if ($Uri -notlike 'https://github.com/sholee-pt/HarnEX/releases/download/v0.39.0-beta/*') { throw 'Unexpected network request' }
     Copy-Item -LiteralPath (Join-Path $env:TEST_ASSETS ([Uri]$Uri).Segments[-1]) -Destination $OutFile
 }
 try {
@@ -83,9 +83,9 @@ try {
         self.assertFalse(self.marker.exists())
 
     def test_unsafe_entries_are_refused_before_extraction_or_execution(self):
-        for name in ('harness-codex-0.38.0-beta/../outside', 'harness-codex-0.38.0-beta/INSTALL.PS1',
-                     'harness-codex-0.38.0-beta/CON.txt', 'harness-codex-0.38.0-beta/trailing. ',
-                     'harness-codex-0.38.0-beta/name:stream', 'harness-codex-0.38.0-beta/a\\b', '/absolute'):
+        for name in ('harness-codex-0.39.0-beta/../outside', 'harness-codex-0.39.0-beta/INSTALL.PS1',
+                     'harness-codex-0.39.0-beta/CON.txt', 'harness-codex-0.39.0-beta/trailing. ',
+                     'harness-codex-0.39.0-beta/name:stream', 'harness-codex-0.39.0-beta/a\\b', '/absolute'):
             with self.subTest(name=name):
                 self.build([(name, b'unsafe')])
                 result = self.run_bootstrap()
@@ -94,7 +94,7 @@ try {
                 self.assertFalse(self.marker.exists())
 
     def test_symlink_entry_is_refused(self):
-        info = zipfile.ZipInfo('harness-codex-0.38.0-beta/link')
+        info = zipfile.ZipInfo('harness-codex-0.39.0-beta/link')
         info.create_system = 3
         info.external_attr = 0o120777 << 16
         self.build([(info, b'outside')])
@@ -106,7 +106,7 @@ try {
     def test_help_is_offline_without_release_assets(self):
         result = self.run_bootstrap('-Help')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('0.38.0-beta Windows installer', result.stdout)
+        self.assertIn('0.39.0-beta Windows installer', result.stdout)
         self.assertIn('-NoCodexIntegration', result.stdout)
         self.assertFalse(self.marker.exists())
 
@@ -122,6 +122,34 @@ try {
 
 @unittest.skipUnless(POWERSHELL, 'Requires native Windows PowerShell')
 class WindowsSourceInstallerTests(unittest.TestCase):
+    def test_changed_inventory_is_preserved_before_conda_selection(self):
+        """Check the previous runtime fingerprint before launching any dependency work."""
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory).resolve()
+            data, runtime = base / 'data', base / 'data-runtime'
+            data.mkdir()
+            runtime.mkdir()
+            (data / 'active.json').write_text('{}')
+            (runtime / '.harness-runtime-owner').write_bytes(f'harness-codex runtime v1\n{data}\n'.encode())
+            receipt = runtime / '.harness-runtime-files.json'
+            receipt.write_bytes(b'{}\n')
+            reference = data / 'runtime.json'
+            original = json.dumps({'schema': 1, 'root': str(runtime), 'receiptSha256': hashlib.sha256(b'{}').hexdigest()})
+            reference.write_text(original)
+            code = r"""
+try {
+    & ([scriptblock]::Create([IO.File]::ReadAllText($env:TEST_SOURCE))) -SourceRoot (Split-Path -Parent $env:TEST_SOURCE) -DataDir (Join-Path $env:TEST_BASE 'data') -BinDir (Join-Path $env:TEST_BASE 'bin') -NoModifyPath
+} catch { Write-Output $_.Exception.Message; exit 1 }
+"""
+            environment = {**os.environ, 'TEST_SOURCE': str(ROOT / 'installer/install.ps1'), 'TEST_BASE': str(base),
+                           'TEMP': str(base), 'TMP': str(base)}
+            result = subprocess.run([POWERSHELL, '-NoProfile', '-NonInteractive', '-Command', code],
+                                    env=environment, capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn('Existing runtime could not be verified', result.stdout)
+            self.assertEqual(reference.read_text(), original)
+            self.assertEqual(receipt.read_bytes(), b'{}\n')
+
     def test_git_metadata_paths_are_rejected_before_logs_or_conda(self):
         native_environment = os.environ.copy()
         native_environment.pop('PSModulePath', None)

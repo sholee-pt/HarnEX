@@ -11,6 +11,7 @@ import sys
 
 import harness_metadata
 import harness_instruction_audit
+import harness_state
 import validate_harness
 
 
@@ -46,6 +47,7 @@ def diagnose(root: Path) -> dict:
         "summary": validation["summary"],
         "externalCapabilities": validation["externalCapabilities"],
         "instructionInventory": harness_instruction_audit.inspect(root, validator.manifest),
+        "instructionBudget": harness_state.instruction_budget(root),
         "errors": errors,
         "warnings": validation["warnings"],
         "workspaceWrites": False,

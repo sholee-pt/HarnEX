@@ -102,6 +102,17 @@ def box(rows, *, title, subtitle='', stream=None):
     print(bottom[0] + bar * (width - 2) + bottom[1], file=stream, flush=True)
 
 
+def instruction_notice(value):
+    """Keep the static estimate distinct from observed native loading."""
+    budget = value['instructionBudget']
+    notice = 'Project instructions (estimate): ' + budget['state']
+    if 'projectBytes' in budget:
+        notice += f" | {budget['projectBytes']}/{budget['limitBytes']} bytes | HarnEX block: {budget['managedBlock']}"
+    if budget.get('guidance'):
+        notice += '. ' + budget['guidance']
+    return clean(notice)
+
+
 def report(value: dict, *, title='HarnEX', error=False) -> None:
     stream = sys.stderr if error else sys.stdout
     if JSON_MODE.get():
@@ -137,6 +148,8 @@ def report(value: dict, *, title='HarnEX', error=False) -> None:
             print(f'  {label}: {clean(item)}', file=stream)
     if value.get('summary'):
         print('  Check scope: project files and contracts. Live loading and task quality require separate evaluation.', file=stream)
+    if value.get('instructionBudget'):
+        print('  ' + instruction_notice(value), file=stream)
     inventory = value.get('instructionInventory')
     if isinstance(inventory, dict):
         print(f"  Instructions: {inventory['files']} files, {inventory['bytes']} bytes; "

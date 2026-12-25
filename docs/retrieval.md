@@ -44,9 +44,13 @@ explicitly. Existing project agents, the manifest and root instructions are
 unchanged. No new agent is required.
 
 From v0.36.2-beta, enable and automatic setup recognize the exact bundled retrieval
-skill from before the `harnex` command rename. An unchanged owned skill is updated
-while same-host external sources and cached graphs are preserved. Automatic setup
-retains explicit opt-outs; an explicit enable request re-enables retrieval.
+skill from before the `harnex` command rename. An unchanged owned skill can be
+updated. External sources and caches are reused only for the same bound project
+directory and host. With path-only receipts, review the project, run
+`harnex graft enable`, add any sources again and separately opt in to Jev if wanted.
+An enabled preference with a missing, edited or outdated skill pauses queries
+and rebuilds (`ready: false`). Review the file before enabling again. Automatic
+setup respects opt-outs and does not recreate a missing previously enabled skill.
 Status reads do not migrate files; `skillUpgradeRequired` reports an old receipt.
 Different hosts still require locally selected runtime paths and external sources.
 User-modified skills and unknown receipt hashes remain unchanged. An invalid-settings
@@ -83,7 +87,8 @@ Rebuild explicitly reparses changed inputs with the existing extraction cache.
 Disable removes only an unchanged owned retrieval skill; user modifications are
 preserved. It retains the disposable index for later re-enabling. Project opt-in
 and dependency provenance live in the current user's
-`~/.local/share/harness-codex-retrieval/`, keyed by the absolute project path.
+`~/.local/share/harness-codex-retrieval/`, keyed by host, canonical project
+path and filesystem identity of the project directory.
 `HARNESS_GRAFT_HOME` can select a different dedicated storage directory. These
 records, isolated runtime and caches survive tool uninstall, like project harnesses. A cloned
 project does not authorize execution through another user's saved settings.
@@ -137,9 +142,16 @@ Opt-ins, executable provenance and external bindings are local selections, so
 reselect them after moving to another server or changing the project mount path.
 Settings, Jev state, bundled Node/package roots and index bindings are partitioned by a stable local host
 identity even when two servers share the same home and absolute project path.
-The older unscoped layout is preserved; its explicit Graft/Jev opt-outs remain
-effective until explicitly enabled, but its executable paths and external
-bindings are not imported into the new host scope.
+From v0.39.0-beta a different directory at a previously configured path
+receives a separate settings, graph and advice cache. A remount can also
+change the directory identity. A path-only host record or a replacement
+directory pauses automatic setup. Older files are preserved, including
+opt-outs. To opt in, review the selected folder, run `harnex graft enable`,
+select each external source again with `harnex graft add` and run
+`harnex jev enable` separately if you want model advice. No executable
+paths, credentials or external bindings are copied from another workspace.
+An in-place change of contents within the same directory can retain its
+filesystem identity. Disable retrieval before repurposing a directory.
 
 New configuration records ownership of the unchanged static retrieval skill in
 the portable context receipt. Init on a new host can reuse that file while

@@ -48,6 +48,22 @@ def snapshot(root: Path) -> dict:
 
 
 class ProjectCliTests(unittest.TestCase):
+    @unittest.skipUnless(os.name == 'nt', 'Windows managed launcher')
+    def test_evaluation_helper_uses_verified_native_codex_and_preserves_explicit_choice(self):
+        """Bind live evaluation to the managed .exe without probing during validation."""
+        from harness_cli import codex_integration, helper, main, official_codex
+        parser = main.build_parser(REPO_ROOT)
+        with mock.patch.dict(os.environ, {'HARNESS_TOOL_HOME': str(self.base)}), \
+             mock.patch.object(codex_integration, 'read', return_value={'schema': 2}), \
+             mock.patch.object(official_codex, 'binary', return_value=self.base / 'codex.exe') as binary, \
+             mock.patch.object(helper.subprocess, 'run', return_value=mock.Mock(returncode=0)) as run:
+            for extra in ([], ['--codex-binary', 'other.exe'], ['--dry-run']):
+                args = parser.parse_args(['helper', 'harness_eval', 'paired-run', *extra])
+                helper.run(args, REPO_ROOT)
+                selected = run.call_args.kwargs['env'].get('HARNESS_EVAL_CODEX_EXE')
+                self.assertEqual(selected, None if extra else str(self.base / 'codex.exe'))
+            binary.assert_called_once_with(self.base)
+
     def test_verified_helper_prefix_works_without_conda_or_harness_on_path(self):
         import subprocess
         from harness_cli import helper, main

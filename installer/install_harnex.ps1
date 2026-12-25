@@ -13,7 +13,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 if ($Help) {
-    Write-Output 'HarnEX 0.38.0-beta Windows installer. Options: -CondaExe PATH, -CondaHome PATH, -DataDir PATH, -BinDir PATH, -AutoUpdate compatible|check|off, -Existing ask|reuse|reset, -NoModifyPath, -NoCodexIntegration.'
+    Write-Output 'HarnEX 0.39.0-beta Windows installer. Options: -CondaExe PATH, -CondaHome PATH, -DataDir PATH, -BinDir PATH, -AutoUpdate compatible|check|off, -Existing ask|reuse|reset, -NoModifyPath, -NoCodexIntegration.'
     Write-Output 'Default setup downloads official Codex CLI separately. Either -NoModifyPath or -NoCodexIntegration skips Codex setup.'
     return
 }
@@ -43,7 +43,7 @@ foreach ($directory in @($selectedData, $selectedBin, "$selectedData-runtime", $
         $current = Split-Path -Parent $current
     }
 }
-$version = '0.38.0-beta'
+$version = '0.39.0-beta'
 $name = "harness-codex-$version-windows.zip"
 $release = "https://github.com/sholee-pt/HarnEX/releases/download/v$version"
 $temporary = Join-Path ([IO.Path]::GetTempPath()) ('harness-codex-install-' + [guid]::NewGuid().ToString('N'))
@@ -55,12 +55,12 @@ try {
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
     try {
         Invoke-WebRequest -UseBasicParsing -TimeoutSec 300 -Uri "$release/$name" -OutFile (Join-Path $temporary $name)
-        Invoke-WebRequest -UseBasicParsing -TimeoutSec 300 -Uri "$release/SHA256SUMS" -OutFile (Join-Path $temporary 'SHA256SUMS')
+        Invoke-WebRequest -UseBasicParsing -TimeoutSec 300 -Uri "$release/SHA256SUMS-windows" -OutFile (Join-Path $temporary 'SHA256SUMS-windows')
     } catch {
         throw 'Unable to download the HarnEX release. Check network access and the release URL.'
     }
     Write-Host 'Verifying checksum and extracting the release...'
-    $lines = @(Get-Content -LiteralPath (Join-Path $temporary 'SHA256SUMS') | Where-Object { $_ -cmatch ('^[0-9a-f]{64}  ' + [regex]::Escape($name) + '$') })
+    $lines = @(Get-Content -LiteralPath (Join-Path $temporary 'SHA256SUMS-windows') | Where-Object { $_ -cmatch ('^[0-9a-f]{64}  ' + [regex]::Escape($name) + '$') })
     if ($lines.Count -ne 1) { throw 'Missing or duplicate release checksum.' }
     $archivePath = Join-Path $temporary $name
     $hasher = [Security.Cryptography.SHA256]::Create()

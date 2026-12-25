@@ -8,6 +8,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -91,6 +92,7 @@ def verify(package=None):
             if completed.returncode:
                 raise AssertionError(completed.stderr)
             return json.loads(completed.stdout)
+        start = time.perf_counter()
         if package is None:
             setup = init()
             assert call('status')['enabled'], setup.stdout + setup.stderr
@@ -101,6 +103,7 @@ def verify(package=None):
         else:
             first = call('enable', '--package', str(package))
             assert first['nodes'] >= 1, first
+        setup_ms = round((time.perf_counter() - start) * 1000)
         env['NODE_OPTIONS'] = '--import ' + json.dumps(guard.as_uri())
         # Graph and project receipts only: do not rehash the unrelated Node runtime.
         graph_files = graph_snapshot(base / 'storage')
@@ -109,14 +112,18 @@ def verify(package=None):
         else:
             repeat = call('enable', '--package', str(package))
             assert not repeat['refreshed'], repeat
+        start = time.perf_counter()
         query = call('query', 'add')
+        reused_ms = round((time.perf_counter() - start) * 1000)
         assert query['hits'] > 0 and not query['refreshed'], query
         assert 'tokens saved' not in query['text']
         assert all((p.read_bytes(), p.stat().st_mtime_ns) == value for p, value in graph_files.items())
         assert all((project / name).read_bytes() == data and (project / name).stat().st_mtime_ns == timestamp
                    for name, (data, timestamp) in before.items())
         source.write_text('def multiply(left, right):\n    return left * right\n', encoding='utf-8')
+        start = time.perf_counter()
         changed = call('query', 'multiply')
+        refreshed_ms = round((time.perf_counter() - start) * 1000)
         assert changed['refreshed'] and changed['hits'] > 0, changed
         assert 'multiply' in changed['text']
         external = base / 'external-math.py'
@@ -154,6 +161,7 @@ def verify(package=None):
         assert all((project / name).read_bytes() == data and (project / name).stat().st_mtime_ns == timestamp
                    for name, (data, timestamp) in before.items() if name != Path('math.py'))
         return {'realPackage': '0.18.0', 'unchangedQueryRebuilt': False, 'changedQueryRefreshed': True,
+                'elapsedMs': {'setupAndFirstIndex': setup_ms, 'reusedQuery': reused_ms, 'incrementalQuery': refreshed_ms},
                 'externalSourceAttachedAndDetached': True, 'externalQueryReused': True,
                 'automaticInit': package is None, 'automaticJevInit': package is None,
                 'explicitDisablePreserved': True, 'userFilesPreserved': True, 'modelCalls': 0, 'jev': advice}
@@ -162,5 +170,9 @@ def verify(package=None):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--package', type=Path, help='Existing package; omit to test real automatic init and cold setup.')
+    parser.add_argument('--output', type=Path)
     args = parser.parse_args()
-    print(json.dumps(verify(args.package.resolve() if args.package else None), indent=2))
+    report = json.dumps(verify(args.package.resolve() if args.package else None), indent=2)
+    if args.output:
+        args.output.write_text(report + '\n', encoding='utf-8')
+    print(report)

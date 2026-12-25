@@ -230,6 +230,8 @@ def validate_artifacts(root: Path, plan: dict) -> tuple[dict[str, str], dict[str
             mode = harness_state.parse_mode(mode_value, f"artifact mode for {relative}")
         except harness_state.StateError as exc:
             raise PlanError(str(exc)) from exc
+        if not mode & 0o400:
+            raise PlanError(f"artifact mode must allow the owner to read {relative}")
         harness_state.resolve_inside(root, relative)
         if any(token in content for token in FORBIDDEN_TOKENS):
             raise PlanError(f"artifact contains an obsolete runtime token: {relative}")
@@ -662,6 +664,7 @@ def build_application(root: Path, plan: dict) -> dict:
             instruction_action = "create"
         else:
             instruction_action = "unchanged" if merged_instruction == existing_instruction else "update"
+        harness_state.check_instruction_capacity(root, instruction_relative, merged_instruction)
         actions.append(
             {"path": instruction_relative, "action": instruction_action, "kind": "managed-block"}
         )
@@ -849,6 +852,7 @@ def _apply_application(application: dict) -> dict:
     for relative in harness_state.marked_instructions(root):
         if relative != application["instructionRelative"]:
             raise PlanError(f"unexpected Harness markers in {relative} before apply")
+    harness_state.check_instruction_capacity(root, application["instructionRelative"], application["instructionText"])
     if action_by_path.get(".harness/manifest.json") == "create":
         if harness_state.has_router_content(root, excluding=action_by_path):
             raise PlanError("Project router files appeared before apply. Preserve them and review their ownership.")

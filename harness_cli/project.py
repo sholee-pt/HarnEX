@@ -389,6 +389,7 @@ def _generator_status(source_root: Path, root: Path, installer) -> dict:
 def project_status(source_root: Path, root: Path, installer) -> dict:
     """Distinguish a copied generator from a configured project harness."""
     result = {"runtime": "codex", "state": "absent", "generator": "absent", "harnessPresent": False, "errors": []}
+    result["instructionBudget"] = _state_module().instruction_budget(root)
     pending = _pending_transaction(root, installer)
     manifest = installer.checked_path(root / ".harness/manifest.json")
     result["harnessPresent"] = os.path.lexists(manifest)
@@ -614,8 +615,11 @@ def _finish_configuration(source_root: Path, root: Path, command: list[str], goa
             print('Completed setup session: ' + ui.clean(outcome.session_id))
         else:
             outcome.show_resume(root)
+    report['instructionBudget'] = _state_module().instruction_budget(root)
     if ui.JSON_MODE.get():
         ui.report(report, title='Project harness validation')
+    elif report['instructionBudget'].get('guidance'):
+        print(ui.instruction_notice(report), file=sys.stderr)
     print('Configuration complete. Project harness files validate.')
     _sync_guide(source_root, root)
     if outcome and outcome.created_session:
@@ -685,6 +689,8 @@ def run_project_command(args: argparse.Namespace, *, source_root: Path) -> int:
                     ui.report(existing_status, title='Project harness needs attention', error=True)
                     raise ProjectError('Existing project files failed validation; inspect harnex status/doctor and resolve the findings before retrying init.')
                 print(f"A project harness already exists ({existing_status['state']}).")
+                if existing_status.get('instructionBudget', {}).get('guidance'):
+                    print(ui.instruction_notice(existing_status), file=sys.stderr)
                 if existing_status["state"] == "configured":
                     print("Use codex to work, harnex config to review it, or reset/remove to replace or remove its owned files.")
                 else:
@@ -711,6 +717,8 @@ def run_project_command(args: argparse.Namespace, *, source_root: Path) -> int:
                 if project_target(args.project, error_type=ProjectError) != root:
                     raise ProjectError('Project location changed during preflight; repeat init.')
             report = installer.install(root, source=source, dry_run=args.dry_run, create_root=create_root)
+            if root.is_dir():
+                report['instructionBudget'] = _state_module().instruction_budget(root)
             if create_root and not args.dry_run:
                 if _project_path(args.project, installer) != root:
                     raise ProjectError('Project location changed during creation; repeat init.')

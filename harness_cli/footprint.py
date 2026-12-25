@@ -61,6 +61,8 @@ def _runtime_binding(root, data_root):
     receipt = root / RECEIPT
     if receipt.is_file():
         value = dist._read_json(receipt, max_bytes=dist.MAX_FILE_BYTES)
+        if not all(isinstance(value.get(key), str) for key in ('dataRoot', 'condaRegistration', 'root')):
+            raise ValueError('Invalid runtime binding; preserve the current installation')
         original = value['dataRoot']
         return Binding(data_root, {'launchers': {str(Path(original) / 'launcher.py'): ''},
                                   'binDir': value['condaRegistration'], 'python': value['root']})
@@ -101,20 +103,32 @@ def _windows_registration(root: Path) -> dict:
                 if (not subkeys and isinstance(location, str) and Path(location).resolve() == root
                         and all(type(v[0]) in {str, int} for v in values.values())):
                     result[base + '\\' + name] = values
-    except FileNotFoundError:
+    except (FileNotFoundError, PermissionError):
+        # An unreadable registration is never a candidate for removal.
         pass
     return result
 
 
-def record(root: Path, data_root: Path, *, attach: bool = True) -> dict:
+def record(root: Path, data_root: Path, *, attach: bool = True, fresh: bool = False, prepared: dict | None = None) -> dict:
+    """Inventory only a newly created runtime and retain the preflight digest through activation."""
     root, data_root = validate_root(root, data_root), dist._storage_path(data_root).resolve()
     prefix = Path(sys.prefix).resolve()
     if root not in prefix.parents or prefix.name != 'harness':
         raise ValueError('Owned runtime must contain the running harness environment')
     receipt_path = dist._storage_path(root / RECEIPT)
-    if not receipt_path.exists():
-        if os.path.lexists(data_root / 'runtime.json'):
+    reference_path = dist._storage_path(data_root / 'runtime.json')
+    if reference_path.exists():
+        reference = dist._read_json(reference_path)
+        if not receipt_path.is_file():
             raise ValueError('Recorded runtime receipt is missing; preserving files instead of claiming them again')
+        if prepared is not None and reference != prepared:
+            raise ValueError('Runtime reference changed during installation; preserving files')
+        if inspect(reference, data_root)['root'] != str(root):
+            raise ValueError('Recorded runtime belongs to another installation; preserving files')
+        return reference
+    if prepared is None:
+        if not fresh or receipt_path.exists() or os.path.lexists(data_root / 'active.json'):
+            raise ValueError('Runtime has no trusted installation reference; preserve it and retry with a fresh runtime')
         files, directories = {}, ['.']
         for directory, dirs, names in os.walk(root, followlinks=False):
             parent = Path(directory)
@@ -140,28 +154,32 @@ def record(root: Path, data_root: Path, *, attach: bool = True) -> dict:
             raise ValueError('Runtime receipt is too large')
         with receipt_path.open('xb') as output:
             output.write(payload)
-    reference = {'schema': 1, 'root': str(root), 'receiptSha256': _entry(receipt_path)['sha256']}
-    inspect(reference, data_root)
+        prepared = {'schema': 1, 'root': str(root), 'receiptSha256': hashlib.sha256(payload).hexdigest()}
+    if inspect(prepared, data_root)['root'] != str(root):
+        raise ValueError('Prepared runtime belongs to another installation; preserving files')
     if attach:
-        path = dist._storage_path(data_root / 'runtime.json')
-        if not path.exists() or dist._read_json(path) != reference:
-            dist._write_json(path, reference)
-    return reference
+        dist._write_json(reference_path, prepared, expected=None)
+    return prepared
 
 
 def inspect(reference: dict, data_root: Path) -> dict:
-    if set(reference) != {'schema', 'root', 'receiptSha256'} or reference['schema'] != 1:
+    if (not isinstance(reference, dict) or set(reference) != {'schema', 'root', 'receiptSha256'}
+            or type(reference['schema']) is not int or reference['schema'] != 1
+            or not isinstance(reference['root'], str) or not Path(reference['root']).is_absolute()
+            or not isinstance(reference['receiptSha256'], str) or not re.fullmatch('[0-9a-f]{64}', reference['receiptSha256'])):
         raise ValueError('Invalid owned-runtime reference')
     root = validate_root(reference['root'], data_root)
     data_root = dist._storage_path(data_root).resolve()
     if root == data_root or root in data_root.parents or data_root in root.parents:
         raise ValueError('Runtime and CLI storage overlap')
     receipt = dist._storage_path(root / RECEIPT)
-    if _entry(receipt).get('sha256') != reference['receiptSha256']:
-        raise ValueError('Runtime ownership receipt changed; preserving the runtime')
     if receipt.stat().st_size > dist.MAX_FILE_BYTES:
         raise ValueError('Runtime receipt is too large')
-    value = dist._read_json(receipt, max_bytes=dist.MAX_FILE_BYTES)
+    with receipt.open('rb') as stream:
+        payload = stream.read(dist.MAX_FILE_BYTES + 1)
+    if len(payload) > dist.MAX_FILE_BYTES or hashlib.sha256(payload).hexdigest() != reference['receiptSha256']:
+        raise ValueError('Runtime ownership receipt changed; preserving the runtime')
+    value = json.loads(payload.decode('utf-8'))
     if not isinstance(value, dict):
         raise ValueError('Invalid runtime receipt')
     bound = _runtime_binding(root, data_root)

@@ -6,6 +6,7 @@ built-in slash menu and does not intercept terminal keys or relax permissions.
 from __future__ import annotations
 
 import asyncio
+from dataclasses import dataclass, replace
 import json
 import os
 from pathlib import Path
@@ -15,9 +16,22 @@ import sys
 import uuid
 
 from . import presentation as ui
-from .paths import project_root
+from .paths import project_root, project_target
 
 COMMANDS = ('status', 'settings', 'init', 'config', 'maintenance', 'doctor', 'routing', 'jev', 'graft', 'switch', 'update', 'remove', 'reset', 'tool', 'help')
+LOCAL_OPTIONS = {
+    'status': (), 'doctor': (),
+    'settings': ('--maintenance', '--adaptive'),
+    'maintenance': ('--mode', '--schedule', '--max-reviews-per-day', '--min-interval-seconds', '--max-interval-seconds',
+                    '--max-review-seconds', '--reported-token-budget', '--change', '--observation', '--revision', '--outcome',
+                    '--source', '--model', '--effort', '--category', '--decision', '--plan', '--yes', '--session-ref',
+                    '--reason', '--evidence', '--lease', '--reported-tokens'),
+    'routing': ('--prompt-file', '--catalog', '--profiles', '--previous-tier', '--previous-model', '--previous-effort',
+                '--continue-task', '--failures', '--model', '--effort', '--adaptive', '--adaptive-policy', '--feedback',
+                '--outcome', '--source', '--cause', '--yes'),
+    'jev': ('--mode', '--model', '--daily-calls', '--query-id', '--relevant', '--yes'),
+    'graft': ('--timeout', '--adopt-skill', '--limit', '--max-chars', '--name'),
+}
 REVIEW_PROMPT = (
     'Review this project\'s eligible HarnEX maintenance concerns using its installed maintenance workflow. '
     'Read current status first. Respect existing off/suggest/auto mode, review leases, budgets, active sessions and existing-skill scope. '
@@ -33,17 +47,67 @@ def manifest_stamp(root):
         return None
 
 
+@dataclass(frozen=True)
+class Configuration:
+    """Keep the approved project and native turn together until validation."""
+    thread: str
+    root: Path
+    command: str
+    previous: tuple | None
+    target: tuple
+    turn: str | None = None
+
+
+def target_identity(root):
+    """Bind a canonical project or its closest existing parent until normal exit."""
+    if project_target(root) != root:
+        raise ValueError('Project location changed. Select it again before continuing.')
+    for path in (root, *root.parents):
+        if path.is_dir():
+            info = path.stat()
+            return str(path), info.st_dev, info.st_ino
+    raise ValueError('Cannot identify the selected project directory.')
+
+
+def check_target(root, expected):
+    """Refuse redirected, newly occupied or replaced project locations."""
+    if target_identity(root) != expected:
+        raise ValueError('Project location changed. Select it again before continuing.')
+
+
 def parse(params):
+    """Recognize reserved commands locally, including unsupported multipart input."""
     items = params.get('input')
-    if not isinstance(items, list) or len(items) != 1 or not isinstance(items[0], dict) or items[0].get('type') != 'text':
+    if not isinstance(items, list):
         return None
-    text = items[0].get('text', '')
-    if not isinstance(text, str) or not text.startswith(('/harnex/', '/harness/')):
+    namespaces = ('/harnex/', '/harness/')
+    # A client may split one command over adjacent text items. Inspect only the
+    # start of the combined text, plus individual commands next to attachments.
+    prefix, limit = '', max(map(len, namespaces))
+    for item in items:
+        if not isinstance(item, dict) or not isinstance(item.get('text'), str):
+            continue
+        text = item['text'].lstrip()
+        if len(prefix) < limit:
+            prefix += text[:limit - len(prefix)]
+        if text.startswith(namespaces) or prefix.startswith(namespaces):
+            break
+    else:
         return None
+    if len(items) != 1 or items[0].get('type') != 'text' or not items[0]['text'].startswith(namespaces):
+        raise ValueError('Send one /harnex/ command without other text, attachments or skills. No model request was sent.')
+    text = items[0]['text']
     if len(text) > 8192 or '\n' in text or '\r' in text:
         raise ValueError('Use one bounded /harnex/ command; quote ordinary discussion of this namespace.')
     namespace = '/harnex/' if text.startswith('/harnex/') else '/harness/'
-    arguments = shlex.split(text[len(namespace):])
+    lexer = shlex.shlex(text[len(namespace):], posix=True)
+    lexer.whitespace_split = True
+    lexer.commenters = ''
+    if os.name == 'nt':
+        # Windows separators, including UNC prefixes and trailing separators, are literal.
+        # POSIX quote concatenation still decodes the relay's shlex.join reservations.
+        lexer.escape = ''
+    arguments = list(lexer)
     command = arguments.pop(0) if arguments else 'help'
     if command not in COMMANDS:
         raise ValueError('Unknown HarnEX command. Use /harnex/help.')
@@ -56,7 +120,7 @@ class Controls:
         self.submit = submit
         self.source = Path(__file__).resolve().parents[1]
         self.tasks, self.answers, self.busy, self.configuring = {}, {}, set(), {}
-        self.completions, self.completion_turns = {}, {}
+        self.completions, self.completion_turns, self.pending_configurations = {}, {}, {}
         self.prefix = 'harness-control-' + uuid.uuid4().hex + '-'
 
     async def event(self, method, **params):
@@ -199,13 +263,16 @@ class Controls:
             label += ' (resume picker)' if action.get('resume') else ' (new conversation)'
         return 'After exit: ' + label + '. Use /quit when ready.'
 
-    async def queue(self, thread, turn, action):
+    async def queue(self, thread, turn, action, *, target=None):
         current = self.relay.after_exit
         if current and current != action:
             choice = await self.choose(thread, turn, self.queued_action(current) + '\nRequested: ' + self.queued_action(action),
                 [('Keep queued action', 'Preserve the existing reservation'), ('Replace queued action', 'Replace it with the displayed request')])
             if choice != 'Replace queued action':
                 return False
+        if 'root' in action:
+            check_target(Path(action['root']), target)
+        self.relay.after_exit_target = target
         self.relay.after_exit = action
         return True
 
@@ -214,20 +281,62 @@ class Controls:
         if not current or current.get('action') != kind:
             return 'No ' + kind + ' action was cancelled.\n' + self.queued_action()
         self.relay.after_exit = None
+        self.relay.after_exit_target = None
         return 'Queued ' + kind + ' action cancelled.\n' + self.queued_action()
 
-    async def configuration(self, params, root, command, arguments):
+    async def configuration(self, params, root, command, arguments, *, target=None):
         from .management_wizard import goal_arguments
         from .project import _configuration_prompt, load_installer, _assert_no_transaction, _check_missing_manifest
+        thread = params['threadId']
+        if root != await self.cwd(thread):
+            raise ValueError('Use the Init or Config menu to confirm another project and open its own conversation after /quit.')
+        if target is None:
+            target = target_identity(root)
+        else:
+            check_target(root, target)
         goal, _ = goal_arguments(root, arguments)
         _assert_no_transaction(root, load_installer(self.source))
         _check_missing_manifest(root)
-        self.configuring.pop(params['threadId'], None)
-        await self.cancel_completion(params['threadId'])
+        self.configuring.pop(thread, None)
+        await self.cancel_completion(thread)
+        check_target(root, target)
         await self.cli(root, ['init', '--install-only'], timeout=90)
         await self.call('skills/list', {'cwds': [str(root)], 'forceReload': True})
-        self.configuring[params['threadId']] = (root, command, manifest_stamp(root))
-        return {**params, 'cwd': str(root), 'input': [{'type': 'text', 'text': _configuration_prompt(goal)}]}
+        check_target(root, target)
+        setup = Configuration(thread, root, command, manifest_stamp(root), target)
+        return {**params, 'cwd': str(root), 'input': [{'type': 'text', 'text': _configuration_prompt(goal)}]}, setup
+
+    def accept_configuration(self, response):
+        """Activate only an acknowledged native request, before processing its turn events."""
+        setup = self.pending_configurations.pop(response.get('id'), None)
+        if setup is None or 'error' in response:
+            return
+        result = response.get('result')
+        turn = result.get('turn') if isinstance(result, dict) else None
+        if (isinstance(turn, dict) and isinstance(turn.get('id'), str) and turn['id']
+                and result.get('threadId', setup.thread) == setup.thread and turn.get('status') not in {'failed', 'interrupted'}):
+            self.configuring[setup.thread] = replace(setup, turn=turn['id'])
+
+    def followup(self, identity, params):
+        """Continue a clarification only if the approved project is still unchanged."""
+        from .model_routing import starts_new_task
+        thread = params.get('threadId')
+        setup = self.configuring.get(thread)
+        if not setup or setup.turn is not None:
+            return
+        self.configuring.pop(thread)
+        text = '\n'.join(item['text'] for item in params.get('input', [])
+                         if isinstance(item, dict) and isinstance(item.get('text'), str))
+        if not text.strip() or starts_new_task(text) or identity is None:
+            return
+        try:
+            check_target(setup.root, setup.target)
+            if params.get('cwd') and project_root(params['cwd']) != setup.root:
+                return
+        except (OSError, ValueError):
+            return
+        if manifest_stamp(setup.root) == setup.previous:
+            self.pending_configurations[identity] = setup
 
     async def text(self, thread, turn, text):
         item = {'id': self.prefix + uuid.uuid4().hex, 'type': 'agentMessage', 'text': text, 'phase': 'final', 'memoryCitation': None}
@@ -252,29 +361,37 @@ class Controls:
             self.tasks[params['turnId']].cancel()
             await self.send({'id': identity, 'result': {}})
             return True
+        if method == 'turn/interrupt':
+            setup = self.configuring.get(params.get('threadId'))
+            if setup and setup.turn and setup.turn == params.get('turnId'):
+                self.configuring.pop(setup.thread)
         if method not in {'turn/start', 'turn/steer'}:
             return False
         parsed = parse(params)
         if parsed is None:
             if self.tasks:
                 raise ValueError('Finish or cancel the HarnEX menu before submitting another task.')
+            if method == 'turn/start':
+                self.followup(identity, params)
             return False
-        if method == 'turn/steer' or self.busy or self.tasks:
+        if method == 'turn/steer' or self.busy or self.tasks or self.pending_configurations:
             raise ValueError('Wait for the current task to finish before running HarnEX management.')
         command, arguments = parsed
         root = await self.root(params)
         if command in {'init', 'config'} and arguments:
+            cwd = await self.cwd(params['threadId'])
             if arguments[0] == '--project' and len(arguments) >= 2:
-                selected = project_root(root / Path(arguments[1]).expanduser())
-                if selected != await self.cwd(params['threadId']):
-                    raise ValueError('Use the Init menu to open another project with its own conversation and permissions.')
-                root, arguments = selected, arguments[2:]
+                root, arguments = project_root(cwd / Path(arguments[1]).expanduser()), arguments[2:]
+            if root != cwd:
+                raise ValueError('Use the Init or Config menu to select another project with its own conversation and permissions.')
             if arguments and (arguments[0] not in {'--goal', '--goal-file'} or len(arguments) != 2):
                 raise ValueError('Use /harnex/' + command + ' [--goal "DESCRIPTION" | --goal-file "PATH"].')
             if command == 'init' and (root / '.harness/manifest.json').exists():
                 command, arguments = 'status', []
             else:
-                message['params'] = await self.configuration(params, root, command, arguments)
+                if identity is None:
+                    raise ValueError('Project configuration needs a native request ID.')
+                message['params'], self.pending_configurations[identity] = await self.configuration(params, root, command, arguments)
                 return False
         if command == 'maintenance' and arguments == ['review']:
             message['params'] = {**params, 'input': [{'type': 'text', 'text': REVIEW_PROMPT}]}
@@ -291,14 +408,13 @@ class Controls:
         await self.event('turn/started', threadId=thread, turn=value)
         status = 'completed'
         submission = None
-        configuring = False
+        setup = None
         try:
             text = await self.execute(thread, turn, root, command, arguments)
             if isinstance(text, dict) and 'configuration' in text:
                 if self.submit is None:
                     raise ValueError('Native configuration submission is unavailable; no model task was started.')
-                submission = await self.configuration(params, *text['configuration'])
-                configuring = True
+                submission, setup = await self.configuration(params, *text['configuration'], target=text.get('target'))
                 text = 'Settings confirmed. Starting project configuration with this conversation model and permissions.'
             elif isinstance(text, dict) and 'review' in text:
                 if self.submit is None:
@@ -313,17 +429,13 @@ class Controls:
             value['error'] = {'message': ui.clean(exc), 'codexErrorInfo': None, 'additionalDetails': None}
             await self.text(thread, turn, 'HarnEX management: ' + ui.clean(exc))
         finally:
-            if configuring and status != 'completed':
-                self.configuring.pop(thread, None)
             await self.event('turn/completed', threadId=thread, turn={**value, 'status': status})
         if submission is not None and status == 'completed':
             try:
                 if self.submit is None:
                     raise ValueError('Native configuration submission is unavailable; no model task was started.')
-                await self.submit(submission)
+                await self.submit(submission, setup=setup)
             except (OSError, ValueError, TimeoutError) as exc:
-                if configuring:
-                    self.configuring.pop(thread, None)
                 await self.event('warning', threadId=thread, message='Configuration submission was not confirmed. Check the conversation before retrying; no automatic replay. ' + ui.clean(exc))
 
     async def execute(self, thread, turn, root, command, arguments, *, from_menu=False):
@@ -401,13 +513,12 @@ class Controls:
             from .management_wizard import tools
             result = await tools(self, thread, turn, root, command)
             return result if result is not None or from_menu else 'No tool changes.'
-        if command not in {'status', 'settings', 'doctor', 'maintenance', 'routing', 'jev', 'graft'}:
+        if command not in LOCAL_OPTIONS:
             raise ValueError('Unsupported local command')
-        # Do not let command options redirect work away from the active conversation.
-        if any(word.startswith(('--project', '--data-dir', '--codex-binary', '--hook', '--runtime', '--agent', '--json')) for word in arguments):
-            raise ValueError('Project and runtime come from the current conversation. Use the CLI for another target.')
         if command == 'jev' and any(word in {'login', 'logout', '--replace-key'} for word in arguments):
             return 'Run harnex jev login/logout in your terminal. Never paste API keys into a Codex conversation.'
+        if any(word.startswith('-') and word.partition('=')[0] not in LOCAL_OPTIONS[command] for word in arguments):
+            raise ValueError('Use the terminal CLI for this option. Project and runtime come from the current conversation.')
         if command == 'routing' and not arguments:
             arguments = ['--adaptive', 'status']
         if command == 'graft' and not arguments:
@@ -429,25 +540,29 @@ class Controls:
             self.busy.add(thread)
         elif method == 'turn/completed':
             setup = self.configuring.get(thread)
-            if setup:
-                root, command, previous = setup
-                if (params.get('turn') or {}).get('status') != 'completed':
-                    self.configuring.pop(thread, None)
-                else:
-                    current = manifest_stamp(root)
-                    if current is not None and current != previous and thread not in self.completions:
-                        self.configuring[thread] = (root, command, current)
-                        turn = params['turn']['id']
-                        task = asyncio.create_task(self.finish_configuration(thread, turn, root, command, current))
+            native = params.get('turn') or {}
+            if setup and setup.turn and native.get('id') == setup.turn:
+                self.configuring.pop(thread)
+                if native.get('status') == 'completed':
+                    current = manifest_stamp(setup.root)
+                    if current == setup.previous:
+                        self.configuring[thread] = replace(setup, turn=None)
+                    elif current is not None and thread not in self.completions:
+                        task = asyncio.create_task(self.finish_configuration(setup, current))
                         self.completions[thread] = task
-                        self.completion_turns[turn] = thread
+                        self.completion_turns[setup.turn] = thread
             self.busy.discard(thread)
 
-    async def finish_configuration(self, thread, turn, root, command, stamp):
+    async def finish_configuration(self, setup, stamp):
+        """Recheck the project immediately before invoking the completion helper."""
+        thread, turn = setup.thread, setup.turn
         try:
-            if await self.complete_init(thread, turn, root, command):
-                if self.configuring.get(thread) == (root, command, stamp):
-                    self.configuring.pop(thread, None)
+            check_target(setup.root, setup.target)
+            if manifest_stamp(setup.root) != stamp:
+                raise ValueError('The project manifest changed before validation. Run config again.')
+            await self.complete_init(thread, turn, setup.root, setup.command)
+        except (OSError, ValueError) as exc:
+            await self.text(thread, turn, 'HarnEX configuration not confirmed: ' + ui.clean(exc))
         finally:
             self.completions.pop(thread, None)
             self.completion_turns.pop(turn, None)
@@ -481,6 +596,8 @@ class Controls:
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        self.pending_configurations.clear()
+        self.configuring.clear()
         self.completions.clear()
         self.completion_turns.clear()
         for future in self.answers.values():

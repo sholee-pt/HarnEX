@@ -46,6 +46,10 @@ def _register_path(bin_dir: Path, *, dry_run: bool = False) -> dict:
 
 
 class _AgentParser(argparse.ArgumentParser):
+    def __init__(self, *args, **kwargs):
+        """Require exact option names for the root and every nested command."""
+        super().__init__(*args, allow_abbrev=False, **kwargs)
+
     def parse_args(self, args=None, namespace=None):
         parsed = super().parse_args(args, namespace)
         choices = []
@@ -107,6 +111,7 @@ def build_parser(source_root: Path) -> argparse.ArgumentParser:
     install.add_argument("--existing", choices=("ask", "reuse", "reset"), default="ask",
                          help="When a verified installation exists, choose whether to reuse or reset HarnEX tool settings.")
     install.add_argument("--owned-runtime", type=Path, help=argparse.SUPPRESS)
+    install.add_argument("--fresh-runtime", action="store_true", help=argparse.SUPPRESS)
     uninstall = commands.add_parser("uninstall", help="Remove the CLI and its owned runtime after confirmation [Y/n]; keep project harnesses and reused environments.")
     uninstall.add_argument("--data-dir", type=Path, default=default_data_root())
     uninstall.add_argument("--dry-run", action="store_true", help="Preview tool removal without confirmation or writes.")
@@ -256,14 +261,14 @@ def main(argv: list[str] | None = None, *, source_root: Path | None = None) -> i
                 from .footprint import record
                 # Validate and seal native runtime ownership before creating or
                 # updating the CLI's active installation state.
-                record(args.owned_runtime, args.data_dir, attach=False)
+                prepared = record(args.owned_runtime, args.data_dir, attach=False, fresh=args.fresh_runtime)
             result = distribution.install_tool(source_root, args.data_dir, args.bin_dir,
                                                python_executable=sys.executable, branch=args.branch,
                                                repository=args.repository, auto_update=args.auto_update)
             ui.report(result, title='Tool installation')
             if args.owned_runtime:
                 from .footprint import record
-                runtime = record(args.owned_runtime, args.data_dir)
+                runtime = record(args.owned_runtime, args.data_dir, prepared=prepared)
                 if args.json:
                     ui.report(runtime, title='Runtime ownership')
             if choice == 'reset':

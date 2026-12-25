@@ -111,7 +111,8 @@ def platform_assets(release, target):
     windows = target.startswith('windows-')
     source = f'harness-codex-{version}-' + ('windows.zip' if windows else 'linux.tar.gz')
     installer = ('install_harnex' if renamed else 'install_harness_codex') + ('.ps1' if windows else '.sh')
-    names = [source, installer, 'SHA256SUMS', 'build.json']
+    metadata_names = ('SHA256SUMS-windows', 'build-windows.json') if windows and dist._version(version) >= dist._version('0.39.0-beta') else ('SHA256SUMS', 'build.json')
+    names = [source, installer, *metadata_names]
     native = f'harness-codex-ui-{version}-{target}.tar.gz' if windows and requires_windows_native(version) else None
     if native:
         names.append(native)

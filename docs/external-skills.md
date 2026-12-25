@@ -1,5 +1,11 @@
 # External skills and selected upstream concepts
 
+Import checks reject case variants of version-control metadata and filename
+collisions, including a bundled `upstream-license.txt` when a separate license
+would occupy the same path. Keep the original notice in the bundle and omit
+`--license-file` in that case. A local receipt compares the installed files
+with the imported snapshot. It does not authenticate the upstream source.
+
 HarnEX can reuse project-local specialist skills without making them generated HarnEX artifacts. The generator inventories installed skill metadata during configuration and reads only relevant procedures. It creates a small project-specific adapter only when that adds value. Ordinary turns do not rescan all skills or hash every bundle.
 
 ## Import a reviewed local skill

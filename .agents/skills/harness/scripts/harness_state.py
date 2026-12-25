@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import ctypes
 import errno
 import hashlib
 import json
@@ -11,6 +12,7 @@ import os
 import posixpath
 import re
 import stat
+import sys
 import tempfile
 import tomllib
 from pathlib import Path, PurePosixPath
@@ -36,6 +38,8 @@ DEFAULT_FILE_MODE = 0o644
 PROJECT_CONFIG_RELATIVE = ".codex/config.toml"
 PROJECT_CONFIG_MAX_BYTES = 1024 * 1024
 DEFAULT_INSTRUCTION_CANDIDATES = ("AGENTS.override.md", "AGENTS.md")
+INSTRUCTION_INSPECTION_LIMIT = 4 * 1024 * 1024
+OWNED_POINTER_RECOVERY_LIMIT = 64 * 1024
 INSTRUCTION_EVIDENCE_SCOPE = "instruction-user-content"
 
 
@@ -83,7 +87,7 @@ def digest_bytes(data: bytes) -> str:
 
 
 def native_entrypoints(paths: Iterable[str]) -> set[str]:
-    return {path for path in paths if re.fullmatch(r"\.codex/agents/[^/]+\.toml|\.agents/skills/[^/]+/SKILL\.md", path)}
+    return {path for path in paths if re.fullmatch(r"\.codex/agents/[^/]+\.toml|\.agents/skills/[^/]+/skill\.md", path.casefold())}
 
 
 def undeclared_entrypoints(paths: Iterable[str], topology: dict) -> list[str]:
@@ -223,8 +227,68 @@ def io_path(path: Path) -> Path:
     return path
 
 
-def atomic_write_bytes(path: Path, data: bytes, *, mode: int | None = None) -> None:
-    """Replace a file atomically after writing it in the same directory."""
+def file_identity(path: Path) -> list[int]:
+    """Identify the file object across a same-directory rename."""
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400 or not info.st_ino:
+        raise StateError(f"Cannot establish regular file identity: {path}")
+    return [info.st_dev, info.st_ino]
+
+
+def _matches_write_target(path: Path, expected: tuple[str, int]) -> bool:
+    """Check the bytes and permissions of a regular file without accepting aliases."""
+    identity = file_identity(path)
+    return (digest_bytes(path.read_bytes()) == expected[0] and mode_matches(path, expected[1])
+            and file_identity(path) == identity)
+
+
+def _exchange_file(staged: Path, target: Path) -> Path:
+    """Atomically replace the target, retaining the displaced file for verification."""
+    if os.name == "nt":
+        backup = staged.with_suffix(".previous")
+        if os.path.lexists(backup):
+            raise StateError(f"Replacement backup already exists: {backup}")
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        replace = kernel.ReplaceFileW
+        replace.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_wchar_p,
+                            ctypes.c_uint32, ctypes.c_void_p, ctypes.c_void_p]
+        replace.restype = ctypes.c_int
+        if not replace(str(target), str(staged), str(backup), 0, None, None):
+            raise ctypes.WinError(ctypes.get_last_error())
+        return backup
+    if sys.platform.startswith("linux"):
+        rename = getattr(ctypes.CDLL(None, use_errno=True), "renameat2", None)
+        if rename is not None:
+            rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+            rename.restype = ctypes.c_int
+            if rename(-100, os.fsencode(staged), -100, os.fsencode(target), 2):  # RENAME_EXCHANGE
+                error = ctypes.get_errno()
+                if error in {errno.ENOSYS, errno.EINVAL, errno.ENOTSUP, errno.EXDEV}:
+                    raise StateError(
+                        f"Cannot safely update {target}. Use a filesystem supporting renameat2(RENAME_EXCHANGE). "
+                        "Inspect any pending transaction before retrying."
+                    )
+                raise OSError(error, os.strerror(error), str(target))
+            return staged
+    raise StateError("Use Linux with renameat2(RENAME_EXCHANGE) support or Windows with ReplaceFileW for safe project updates.")
+
+
+def _publish_link(staged: Path, target: Path) -> None:
+    """Create a same-directory POSIX name without replacing a concurrent file."""
+    try:
+        os.link(staged, target, follow_symlinks=False)
+    except OSError as exc:
+        if exc.errno in {errno.ENOSYS, errno.ENOTSUP, errno.EPERM, errno.EXDEV}:
+            raise StateError(
+                f"Cannot safely create {target}. Select a writable filesystem supporting same-directory hard links. "
+                "Inspect any pending transaction before retrying."
+            ) from exc
+        raise
+
+
+def atomic_write_bytes(path: Path, data: bytes, *, mode: int | None = None, create: bool = False,
+                       expected: tuple[str, int] | None = None, before_publish=None) -> None:
+    """Publish prepared bytes, optionally reserving a new path or guarding an update."""
     parent = path.parent
     path = io_path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -243,8 +307,27 @@ def atomic_write_bytes(path: Path, data: bytes, *, mode: int | None = None) -> N
                 os.fchmod(temporary.fileno(), mode)
             temporary.flush()
             os.fsync(temporary.fileno())
-        os.replace(temporary_name, path)
-        temporary_name = None
+        staged = Path(temporary_name)
+        if before_publish is not None:
+            before_publish(staged)
+        if create:
+            if os.name == "nt":
+                staged.rename(path)
+                temporary_name = None
+            else:
+                _publish_link(staged, path)
+        elif expected is not None:
+            if not _matches_write_target(path, expected):
+                raise StateError(f"File changed before replacement: {path}")
+            displaced = _exchange_file(staged, path)
+            # Once exchanged the temporary path can contain someone else's bytes.
+            temporary_name = None
+            if not _matches_write_target(displaced, expected):
+                raise StateError(f"File changed at replacement; displaced file preserved at {displaced}")
+            displaced.unlink()
+        else:
+            os.replace(temporary_name, path)
+            temporary_name = None
         sync_directory(parent)
     finally:
         if temporary_name is not None:
@@ -368,7 +451,7 @@ def resolve_lexical_regular_inside(
     return resolved, present
 
 
-def project_instruction_candidates(root: Path) -> list[str]:
+def project_instruction_candidates(root: Path, *, settings: dict | None = None) -> list[str]:
     """Resolve on-disk fallback settings without launching Codex or changing trust."""
     candidates = list(DEFAULT_INSTRUCTION_CANDIDATES)
     root = root.resolve()
@@ -386,6 +469,8 @@ def project_instruction_candidates(root: Path) -> list[str]:
                 break
         else:
             project_roots = [root]
+    if settings is not None:
+        settings.update(roots=list(reversed(project_roots)), limit=32768, source="default")
     locations = ([] if os.name == "nt" else [Path("/etc/codex/config.toml")])
     locations += [home / "config.toml", *(parent / PROJECT_CONFIG_RELATIVE for parent in reversed(project_roots))]
     fallbacks = []
@@ -411,6 +496,11 @@ def project_instruction_candidates(root: Path) -> list[str]:
             raise
         except (OSError, UnicodeError, tomllib.TOMLDecodeError) as exc:
             raise StateError("invalid or unreadable Codex instruction config") from exc
+        if settings is not None and "project_doc_max_bytes" in config:
+            limit = config["project_doc_max_bytes"]
+            if type(limit) is not int or limit < 0:
+                raise StateError("Invalid project_doc_max_bytes")
+            settings.update(limit=limit, source="config.toml")
         configured = config.get("project_doc_fallback_filenames", fallbacks)
         if not isinstance(configured, list) or any(
             not isinstance(value, str) for value in configured
@@ -434,6 +524,49 @@ def project_instruction_candidates(root: Path) -> list[str]:
     return candidates
 
 
+def instruction_budget(root: Path) -> dict:
+    """Estimate project instruction visibility without reading model input or changing trust."""
+    settings = {}
+    report = {"state": "unknown", "runtimeLoading": "not-tested", "estimate": True}
+    try:
+        root = root.resolve()
+        candidates = project_instruction_candidates(root, settings=settings)
+        limit = settings["limit"]
+        report.update(limitBytes=limit, limitSource=settings["source"])
+        total = 0
+        remaining = INSTRUCTION_INSPECTION_LIMIT + OWNED_POINTER_RECOVERY_LIMIT
+        for directory in settings["roots"]:
+            for name in candidates:
+                path, present = resolve_lexical_regular_inside(directory, name, label="instruction budget")
+                if not present:
+                    continue
+                if path.stat().st_size > remaining:
+                    raise StateError("Instruction budget estimate exceeds inspection limit")
+                with path.open("rb") as stream:
+                    data = stream.read(remaining + 1)
+                remaining -= len(data)
+                if remaining < 0:
+                    raise StateError("Instruction changed during inspection")
+                if not data.decode("utf-8").strip():
+                    continue
+                if directory == root:
+                    report["instructionFile"] = name
+                    begin = data.find(BEGIN_MARKER.encode())
+                    end = data.find(END_MARKER.encode())
+                    if 0 <= begin < end:
+                        report.update(blockStartBytes=total + begin, blockEndBytes=total + end + len(END_MARKER))
+                total += len(data)
+                break
+        report.update(projectBytes=total, state="within-limit" if total <= limit else "at-risk")
+        report["managedBlock"] = ("not-found" if "blockEndBytes" not in report else
+                                  "at-risk" if report["blockEndBytes"] > limit else "within-limit")
+        if total > limit or ("blockEndBytes" not in report and total >= limit):
+            report.update(state="at-risk", guidance="Project instructions may be truncated. Review parent instructions and project_doc_max_bytes before relying on the harness.")
+    except (OSError, ValueError, RuntimeError):
+        report["guidance"] = "Cannot estimate project instruction loading. Check readable instructions and Codex settings."
+    return report
+
+
 def is_instruction_relative(root: Path, relative: object) -> bool:
     if not isinstance(relative, str) or len(PurePosixPath(relative).parts) != 1:
         return False
@@ -445,10 +578,23 @@ def is_instruction_relative(root: Path, relative: object) -> bool:
         return False
 
 
+def check_instruction_capacity(root: Path, relative: str, proposed: str) -> None:
+    """Check the combined root inspection budget with the proposed pointer in place."""
+    size = len(proposed.encode("utf-8"))
+    for candidate in project_instruction_candidates(root):
+        if candidate != relative:
+            path, exists = resolve_lexical_regular_inside(root, candidate, label="project instruction")
+            if exists:
+                size += path.stat().st_size
+    if size > INSTRUCTION_INSPECTION_LIMIT:
+        raise StateError("Planned root instructions exceed the 4 MiB inspection limit. Reduce the project instructions before applying.")
+
+
 def marked_instructions(root: Path) -> list[str]:
     """Find even partial pointers, including ones masked by a higher-priority instruction."""
     marked = []
-    remaining = 4 * 1024 * 1024
+    remaining = INSTRUCTION_INSPECTION_LIMIT + OWNED_POINTER_RECOVERY_LIMIT
+    pointer = None
     for relative in project_instruction_candidates(root):
         try:
             (root / relative).lstat()
@@ -464,6 +610,19 @@ def marked_instructions(root: Path) -> list[str]:
             raise StateError("Root instruction marker check exceeds the 4 MiB inspection limit.")
         if BEGIN_MARKER.encode() in data or END_MARKER.encode() in data:
             marked.append(relative)
+            pointer = data
+    if remaining < OWNED_POINTER_RECOVERY_LIMIT:
+        # Older generators could push a previously valid project past the limit.
+        # Allow inspection/removal only for the excess covered by one verified block.
+        _, manifest = load_manifest(root)
+        records = (manifest or {}).get("managedFiles")
+        owned = [entry for entry in records if isinstance(entry, dict) and entry.get("kind") == "managed-block"] if isinstance(records, list) else []
+        if len(marked) == len(owned) == 1 and owned[0].get("path") == marked[0]:
+            block = extract_managed_block(pointer.decode("utf-8")).encode("utf-8")
+            if owned_content_matches(block, "managed-block", owned[0].get("sha256")):
+                remaining += len(block)
+        if remaining < OWNED_POINTER_RECOVERY_LIMIT:
+            raise StateError("Root instruction marker check exceeds the 4 MiB inspection limit.")
     return marked
 
 
@@ -943,11 +1102,47 @@ def evidence_data(root: Path, paths: list[str]) -> dict:
     return {"schemaVersion": 1, "evidence": records}
 
 
-def write_snapshot(root: Path, output: str, files: list[str]) -> dict:
-    output_path = resolve_inside(root, output)
-    output_path.parent.mkdir(parents=True, exist_ok=True)
+def _snapshot_replacement(path: Path) -> tuple[str, int]:
+    """Authorize explicit updates only to a complete existing phase snapshot."""
+    raw = path.read_bytes()
+    try:
+        previous = json.loads(raw)
+    except (UnicodeError, json.JSONDecodeError) as exc:
+        raise StateError("Refusing to replace an unrecognized snapshot") from exc
+    if (not isinstance(previous, dict) or set(previous) != {"schemaVersion", "files"}
+            or type(previous["schemaVersion"]) is not int or previous["schemaVersion"] != 1
+            or not isinstance(previous["files"], list) or not previous["files"]):
+        raise StateError("Refusing to replace an unrecognized snapshot")
+    entries = previous["files"]
+    for entry in entries:
+        if (not isinstance(entry, dict) or set(entry) != {"kind", "path", "sha256", "mode"}
+                or entry["kind"] != "file" or not isinstance(entry["sha256"], str)
+                or not re.fullmatch("[a-f0-9]{64}", entry["sha256"])):
+            raise StateError("Refusing to replace an invalid snapshot entry")
+        parse_mode(entry["mode"])
+        validate_managed_path(entry["path"])
+    validate_file_namespace([item["path"] for item in entries], label="snapshot")
+    return digest_bytes(raw), current_mode(path)
+
+
+def write_snapshot(root: Path, output: str, files: list[str], *, replace: bool = False) -> dict:
+    """Create a separate snapshot without overwriting inputs, metadata or unrelated files."""
+    root = workspace_root(root)
+    key = portable_path_key(output)
+    if (any(part in {".git", ".hg", ".svn"} for part in key)
+            or key[:2] in {(".harness", "transaction.json"), (".harness", "manifest.json"),
+                          (".harness", "transactions"), (".harness", "removals")}):
+        raise StateError("Snapshot output uses a reserved control path")
+    validate_file_namespace([output, *files], label="snapshot inputs and output")
+    output_path, exists = resolve_lexical_regular_inside(root, output, label="snapshot output")
+    if exists and not replace:
+        raise StateError("Snapshot output exists. Select a new path or use --replace-snapshot for a previous snapshot.")
+    if exists and any(output_path.samefile(resolve_inside(root, item, must_exist=True)) for item in files):
+        raise StateError("Snapshot output aliases an input file")
+    expected = _snapshot_replacement(output_path) if exists else None
     data = snapshot_data(root, files)
-    output_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    atomic_write_bytes(output_path, (json.dumps(data, indent=2) + "\n").encode("utf-8"),
+                       mode=expected[1] if exists else 0o600, create=not exists, expected=expected)
     return data
 
 
@@ -988,6 +1183,7 @@ def main() -> int:
     snapshot_parser = subparsers.add_parser("snapshot")
     snapshot_parser.add_argument("--root", default=".")
     snapshot_parser.add_argument("--output", required=True)
+    snapshot_parser.add_argument("--replace-snapshot", action="store_true", help="Allow replacement of a validated phase snapshot")
     snapshot_parser.add_argument("--file", action="append", required=True)
 
     verify_parser = subparsers.add_parser("verify-snapshot")
@@ -1017,7 +1213,7 @@ def main() -> int:
             print(json.dumps({"schemaVersion": manifest["schemaVersion"]}, indent=2))
             return 0
         if args.command == "snapshot":
-            data = write_snapshot(root, args.output, args.file)
+            data = write_snapshot(root, args.output, args.file, replace=args.replace_snapshot)
             print(json.dumps({"snapshotted": len(data["files"]), "output": args.output}, indent=2))
             return 0
         if args.command == "evidence":

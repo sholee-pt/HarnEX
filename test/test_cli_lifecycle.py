@@ -129,6 +129,7 @@ class LifecycleTests(unittest.TestCase):
     def test_include_generator_removes_only_receipt_owned_files(self):
         self.install()
         self.generate()
+        self.assertNotIn('resetConflict', self.remove(include_generator=True, dry_run=True))
         generator = self.root / lifecycle.GENERATOR
         extra = generator / "scripts/__pycache__/user.pyc"
         extra.parent.mkdir()

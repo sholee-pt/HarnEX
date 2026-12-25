@@ -6,6 +6,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 import tarfile
@@ -17,7 +18,9 @@ if __package__ in (None, ''):
 from harness_cli import native_package
 from harness_cli.release_updates import requires_windows_native
 from harness_cli.versions import VERSION_RE
+from build.artifacts import render_bootstraps, windows_metadata
 from build.release_publish import tag_commit
+from build.source import collect_source
 
 
 def digest(path):
@@ -66,11 +69,30 @@ def prepare(dist, published, commit):
             raise ValueError('Windows asset checksum mismatch')
         additions[name] = actual
     # Same-source provenance includes actual ZIP contents, not just its label.
+    source_version, source_commit, files, templates = collect_source(Path(__file__).resolve().parents[1])
+    expected = {f'harness-codex-{version}/{name}': data for name, data in files.items()}
+    if (source_commit != commit or source_version != version
+            or render_bootstraps(templates, version)[bootstrap] != (dist / bootstrap).read_bytes()):
+        raise ValueError('Windows installer or payload does not match the selected immutable source checkout')
     with tarfile.open(dist / linux, 'r:gz') as archive:
-        expected = {item.name: archive.extractfile(item).read() for item in archive if item.isfile()}
+        unseen = set(expected)
+        for item in archive:
+            if (item.name not in unseen or item.type != tarfile.REGTYPE or item.size != len(expected[item.name])
+                    or archive.extractfile(item).read() != expected[item.name]):
+                raise ValueError('Linux archive differs from the selected immutable source checkout')
+            unseen.remove(item.name)
+        if unseen:
+            raise ValueError('Linux archive is missing verified source files')
     with zipfile.ZipFile(dist / windows) as archive:
-        names = archive.namelist()
-        if len(names) != len(set(names)) or set(names) != set(expected) or any(archive.read(name) != expected[name] for name in names):
+        unseen = set(expected)
+        for item in archive.infolist():
+            name = item.filename
+            if (name not in unseen or item.file_size != len(expected[name]) or item.flag_bits & 1
+                    or item.create_system != 3 or item.external_attr != (stat.S_IFREG | 0o644) << 16
+                    or item.compress_type != zipfile.ZIP_DEFLATED or archive.read(item) != expected[name]):
+                raise ValueError('Windows archive payload differs from the verified Linux source')
+            unseen.remove(name)
+        if unseen:
             raise ValueError('Windows archive payload differs from the verified Linux source')
     merged = {**original, 'platforms': ['linux', 'windows'], 'windowsArtifact': windows,
               'windowsSha256': additions[windows], 'windowsBootstrapSha256': additions[bootstrap]}
@@ -124,10 +146,23 @@ installer once with `-Existing reuse`. Earlier updaters require a versioned
 Codex package and may skip this release.
 '''
     return body.rstrip() + installation + '''
-SHA256SUMS and build.json cover the HarnEX assets for both platforms from the
-same source commit. Graft automatic setup remains Linux-only.
+`SHA256SUMS-windows` and `build-windows.json` cover Windows assets from the
+same source commit. Linux keeps its original `SHA256SUMS` and `build.json`.
+Graft automatic setup remains Linux-only.
 Future releases default to Linux unless Windows is explicitly requested again.
 '''
+
+
+def _retry_empty_upload(gh, endpoint, asset):
+    """Remove only an empty, failed upload by ID after checking its current state."""
+    identity = asset.get('id')
+    if type(identity) is not int or identity < 1 or asset.get('state') != 'starter' or asset.get('size') != 0:
+        raise ValueError('Unrecognized Windows upload state; existing asset preserved')
+    path = f'{endpoint}/releases/assets/{identity}'
+    current = json.loads(gh('api', path))
+    if any(current.get(key) != asset[key] for key in ('id', 'name', 'state', 'size')):
+        raise ValueError('Windows upload changed during recovery; existing asset preserved')
+    gh('api', '--method', 'DELETE', path)
 
 
 def publish(dist, commit, repository):
@@ -137,14 +172,14 @@ def publish(dist, commit, repository):
     if not isinstance(version, str) or not VERSION_RE.fullmatch(version):
         raise ValueError('Invalid release version')
     tag = 'v' + version
+    endpoint = f'repos/{repository}'
     def gh(*args):
         return subprocess.check_output(['gh', *map(str, args)], text=True, encoding='utf-8')
     try:
-        release = json.loads(gh('release', 'view', tag, '--repo', repository, '--json', 'body,assets,isDraft'))
+        release = json.loads(gh('api', endpoint + '/releases/tags/' + tag))
     except subprocess.CalledProcessError as exc:
         raise ValueError('Matching Linux release is not published. Preserve the Windows artifact and retry only publication after Linux succeeds; no polling was started.') from exc
-    endpoint = f'repos/{repository}'
-    if release['isDraft'] or tag_commit(gh, endpoint, gh('api', endpoint + '/git/ref/tags/' + tag)) != commit:
+    if release['draft'] or tag_commit(gh, endpoint, gh('api', endpoint + '/git/ref/tags/' + tag)) != commit:
         raise ValueError('Release tag does not identify the selected published source')
     with tempfile.TemporaryDirectory(prefix='harness-windows-publish-') as temporary:
         root = Path(temporary)
@@ -155,28 +190,45 @@ def publish(dist, commit, repository):
         for name in (linux, 'install_harnex.sh'):
             if not (root / name).is_file() or digest(root / name) != sums[name]:
                 raise ValueError('Published Linux asset is missing or differs from its checksum')
-        existing = {item['name'] for item in release['assets']}
+        # Stage the validated bytes once. A failed supplement never replaces
+        # the Linux checksums, metadata or installer used by existing clients.
+        if requires_windows_native(version) or b'/SHA256SUMS-windows' not in (dist / 'install_harnex.ps1').read_bytes():
+            raise ValueError('Separate Windows checksums require the current Windows installer')
+        staged = root / 'staged'
+        staged.mkdir()
+        for name, payload in windows_metadata(merged).items():
+            if (dist / name).read_bytes() != payload:
+                raise ValueError('Windows supplemental metadata does not match the verified assets')
+            additions[name] = hashlib.sha256(payload).hexdigest()
+        for name, expected in additions.items():
+            payload = (dist / name).read_bytes()
+            if hashlib.sha256(payload).hexdigest() != expected:
+                raise ValueError('Windows asset changed after verification')
+            (staged / name).write_bytes(payload)
+        existing = {item['name']: item for item in release['assets']}
+        if len(existing) != len(release['assets']):
+            raise ValueError('Duplicate release asset names; existing assets preserved')
         # Verify partial/repeated publications before any further remote write.
         for name, expected in additions.items():
-            if name in existing:
+            if name in existing and existing[name].get('state') != 'starter':
+                if existing[name].get('state') != 'uploaded':
+                    raise ValueError('Unexpected Windows asset state; existing asset preserved')
                 gh('release', 'download', tag, '--repo', repository, '--dir', root, '--pattern', name)
                 if digest(root / name) != expected:
-                    raise ValueError('Existing Windows binary differs; it was preserved')
+                    raise ValueError('Existing Windows asset differs; it was preserved')
         # Updaters discover Windows by the presence of all required assets.
         # Publish the installer only after the archive and checksums agree.
         installer = 'install_harnex.ps1'
-        for name in additions:
-            if name != installer and name not in existing:
-                gh('release', 'upload', tag, dist / name, '--repo', repository)
-        for name, data in (('build.json', json.dumps(merged, indent=2) + '\n'),
-                           ('SHA256SUMS', ''.join(f'{value}  {name}\n' for name, value in sums.items()))):
-            path = root / name
-            if path.read_text(encoding='utf-8') != data:
-                path.write_text(data, encoding='utf-8', newline='\n')
-                gh('release', 'upload', tag, path, '--repo', repository, '--clobber')
-        if installer not in existing:
-            gh('release', 'upload', tag, dist / installer, '--repo', repository)
-        body = notes(release['body'], version)
+        for name in [key for key in additions if key != installer] + [installer]:
+            if name in existing:
+                if existing[name]['state'] != 'starter':
+                    continue
+                _retry_empty_upload(gh, endpoint, existing[name])
+            gh('release', 'upload', tag, staged / name, '--repo', repository)
+            gh('release', 'download', tag, '--repo', repository, '--dir', root, '--pattern', name)
+            if digest(root / name) != additions[name]:
+                raise ValueError('Uploaded Windows asset failed verification')
+        body = notes(release['body'] or '', version)
         if body != release['body']:
             path = root / 'release-body.md'
             path.write_text(body, encoding='utf-8', newline='\n')

@@ -19,6 +19,15 @@ project router or leftover activation block can identify a project even when
 its manifest is missing. Check the displayed path before accepting a change.
 For a new subproject with no such files, select its directory explicitly.
 
+Submit a single management command as plain text. A command combined with
+an image, skill or another input item is rejected locally. Use full option
+names. On Windows, quote paths with spaces, for example
+`/harnex/switch "C:\Project work\DRP"`. Backslashes and UNC prefixes are literal.
+When giving a brief directly from a subdirectory, use the menu if the project
+root differs from the conversation directory. A directory that changes after
+approval must be selected again. Configuration completion follows the accepted
+native turn. A rejected submission cannot finish setup on a later unrelated turn.
+
 If setup finds unowned instructions or router files, inspect **Diagnostics →
 Status** and **Diagnostics → Doctor**. Follow the [recovery steps in a terminal](sessions.md#missing-manifest-and-leftover-instructions).
 The menu does not approve removing an unowned block. A failed diagnostic leaves

@@ -4,6 +4,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shlex
 import signal
 import sys
 import tempfile
@@ -36,6 +37,12 @@ class LocalControls(unittest.IsolatedAsyncioTestCase):
     def request(self, text):
         return {'id': 10, 'method': 'turn/start', 'params': {'threadId': 'thread', 'input': [{'type': 'text', 'text': text}]}}
 
+    def accepted_setup(self, command, turn):
+        """Bind a prepared configuration to a confirmed native turn."""
+        self.controls.pending_configurations[10] = management_relay.Configuration(
+            'thread', self.root, command, None, management_relay.target_identity(self.root))
+        self.controls.accept_configuration({'id': 10, 'result': {'turn': {'id': turn}}})
+
     async def test_status_finishes_locally_without_forwarding_task_or_model_request(self):
         self.controls.cli = mock.AsyncMock(return_value='HarnEX\nby sholee-pt')
         self.assertTrue(await self.controls.intercept(self.request('/harnex/status')))
@@ -55,6 +62,56 @@ class LocalControls(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, 'finish'):
             await self.controls.intercept(self.request('/harnex/remove'))
         self.call.assert_not_called()
+
+    async def test_multipart_management_stops_before_an_inference_request(self):
+        """Reject split commands and attachments in either order, preserving ordinary discussion."""
+        for extra in ({'type': 'localImage', 'path': 'diagram.png'}, {'type': 'skill'}, {'type': 'text', 'text': 'suffix'}):
+            for before in (False, True):
+                message = self.request('/harnex/status')
+                message['params']['input'].insert(int(before), extra)
+                with self.assertRaisesRegex(ValueError, 'No model request'):
+                    await self.controls.intercept(message)
+        split = self.request('/harn')
+        split['params']['input'].append({'type': 'text', 'text': 'ex/doctor'})
+        with self.assertRaisesRegex(ValueError, 'No model request'):
+            await self.controls.intercept(split)
+        discussion = self.request('Explain /harnex/status')
+        discussion['params']['input'].append({'type': 'localImage', 'path': 'diagram.png'})
+        self.assertFalse(await self.controls.intercept(discussion))
+        self.call.assert_not_called()
+
+    async def test_direct_commands_do_not_accept_hidden_runtime_flags_or_prefixes(self):
+        """Keep runtime selection and hook installation outside raw command forwarding."""
+        self.controls.cli = mock.AsyncMock()
+        for command, words in [('settings', ['--prepare-hooks', '--codex-bin', 'test']),
+                               ('settings', ['--codex-b=test']), ('maintenance', ['--install-hooks']),
+                               ('graft', ['enable', '--node', 'test']), ('graft', ['query', 'question', '--pro=test']),
+                               ('doctor', ['--json']), ('status', ['--project_dir', 'other'])]:
+            with self.assertRaisesRegex(ValueError, 'terminal CLI'):
+                await self.controls.execute('thread', 'turn', self.root, command, words)
+        self.controls.cli.assert_not_called()
+        await self.controls.execute('thread', 'turn', self.root, 'graft', ['add', 'source', '--name=shared'])
+        self.controls.cli.assert_awaited_once_with(self.root, ['graft', 'add', 'source', '--name=shared'], timeout=180)
+
+    def test_cli_option_names_are_exact_at_every_parser_level(self):
+        """Reject abbreviated options before dispatching root, command or nested action."""
+        from harness_cli import main
+        parser = main.build_parser(REPO)
+        with mock.patch('sys.stderr', io.StringIO()):
+            for args in (['--no-update-che', 'status'], ['settings', '--codex-bin', 'test'], ['graft', 'enable', '--no', 'test']):
+                with self.subTest(args=args), self.assertRaises(SystemExit):
+                    parser.parse_args(args)
+
+    def test_windows_command_path_round_trips(self):
+        """Preserve Windows slashes and relay-generated quoted project briefs."""
+        with mock.patch.object(management_relay, 'os', SimpleNamespace(name='nt')):
+            for text, expected in [(r'switch C:\work\DRP', ['C:\\work\\DRP']),
+                                   (r'switch "C:\사용자 파일\"', ['C:\\사용자 파일\\']),
+                                   (r'switch \\host\share\folder', [r'\\host\share\folder']),
+                                   (r'config --goal-file docs\GOAL.md', ['--goal-file', r'docs\GOAL.md'])]:
+                self.assertEqual(management_relay.parse(self.request('/harnex/' + text)['params'])[1], expected)
+            args = ['--project', "C:\\my user's folder\\", '--goal', 'Use "docs" and #1, C:\\path']
+            self.assertEqual(management_relay.parse(self.request('/harnex/config ' + shlex.join(args))['params']), ('config', args))
 
     async def test_unconfirmed_conversation_path_never_selects_process_directory(self):
         """Reject empty and relative native metadata before starting local commands."""
@@ -108,20 +165,62 @@ class LocalControls(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(item.args[0] == 'thread/read' for item in self.call.call_args_list))
 
     async def test_configuration_completion_stays_on_original_turn(self):
-        self.controls.configuring['thread'] = (self.root, 'config', None)
+        self.accepted_setup('config', 'real-turn')
         (self.root / '.harness').mkdir()
         (self.root / '.harness/manifest.json').write_text('{}')
         self.controls.busy.add('thread')
         self.controls.cli = mock.AsyncMock(return_value='configured')
+        await self.controls.observe({'method': 'turn/completed', 'params': {'threadId': 'thread', 'turn': {'id': 'another-turn', 'status': 'completed'}}})
+        self.assertFalse(self.controls.completions)
+        self.controls.cli.assert_not_called()
         await self.controls.observe({'method': 'turn/completed', 'params': {'threadId': 'thread', 'turn': {'id': 'real-turn', 'status': 'completed'}}})
         await asyncio.gather(*list(self.controls.completions.values()))
         self.assertTrue(all(item['params']['turnId'] == 'real-turn' for item in self.sent))
         self.assertFalse(self.controls.busy)
         self.assertEqual(self.controls.cli.call_args.args[1], ['_complete-config', '--codex-binary', 'codex'])
 
+    async def test_rejected_configuration_never_claims_a_later_completion(self):
+        """A request must be accepted in the correct thread before validation can run."""
+        self.controls.cli = mock.AsyncMock(return_value='ready')
+        for response in ({'error': {'message': 'unavailable'}}, {'result': {}},
+                         {'result': {'threadId': 'other', 'turn': {'id': 'wrong-thread'}}}):
+            request = self.request('/harnex/init --goal "test fixture"')
+            self.assertFalse(await self.controls.intercept(request))
+            self.assertFalse(self.controls.configuring)
+            self.controls.accept_configuration({'id': request['id'], **response})
+            self.assertFalse(self.controls.pending_configurations)
+            self.assertFalse(self.controls.configuring)
+        self.controls.cli.reset_mock()
+        (self.root / '.harness').mkdir()
+        (self.root / '.harness/manifest.json').write_text('{}')
+        await self.controls.observe({'method': 'turn/completed', 'params': {'threadId': 'thread', 'turn': {'id': 'later', 'status': 'completed'}}})
+        self.assertFalse(self.controls.completions)
+        self.controls.cli.assert_not_called()
+
+    async def test_stale_clarification_is_dropped_before_another_request(self):
+        """An external manifest change or a new task cannot be attributed to the next answer."""
+        for text in ('new task: check the docs', 'yes'):
+            self.accepted_setup('init', 'waiting')
+            await self.controls.observe({'method': 'turn/completed', 'params': {'threadId': 'thread', 'turn': {'id': 'waiting', 'status': 'completed'}}})
+            self.assertIn('thread', self.controls.configuring)
+            if text == 'yes':
+                (self.root / '.harness').mkdir()
+                (self.root / '.harness/manifest.json').write_text('{}')
+            self.assertFalse(await self.controls.intercept(self.request(text)))
+            self.assertFalse(self.controls.pending_configurations)
+            self.assertFalse(self.controls.configuring)
+
+    async def test_interrupt_clears_only_the_corresponding_native_setup(self):
+        """An interrupted setup cannot trigger validation even if its final status races cancellation."""
+        self.accepted_setup('init', 'requested')
+        for turn in ('other', 'requested'):
+            message = {'id': 11, 'method': 'turn/interrupt', 'params': {'threadId': 'thread', 'turnId': turn}}
+            self.assertFalse(await self.controls.intercept(message))
+            self.assertEqual('thread' in self.controls.configuring, turn == 'other')
+
     async def test_failed_diagnosis_does_not_cancel_pending_configuration(self):
         """Complete validation after a diagnostic has reported a missing manifest."""
-        self.controls.configuring['thread'] = (self.root, 'config', None)
+        self.accepted_setup('config', 'answer')
         self.controls.cli = mock.AsyncMock(side_effect=[ValueError('missing .harness/manifest.json'), 'configured'])
         self.assertTrue(await self.controls.intercept(self.request('/harnex/doctor')))
         await asyncio.gather(*list(self.controls.tasks.values()))
@@ -134,15 +233,20 @@ class LocalControls(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('thread', self.controls.configuring)
 
     async def test_clarification_waits_for_generation_without_repeated_validation(self):
-        self.controls.configuring['thread'] = (self.root, 'init', None)
+        self.accepted_setup('init', 'answer-turn')
         self.controls.cli = mock.AsyncMock(return_value='configured')
         completed = {'method': 'turn/completed', 'params': {'threadId': 'thread', 'turn': {'id': 'answer-turn', 'status': 'completed'}}}
         await self.controls.observe(completed)
         await self.controls.observe(completed)
         self.controls.cli.assert_not_called()
         self.assertIn('thread', self.controls.configuring)
+        self.assertFalse(await self.controls.intercept(self.request('Yes, use the Python package.')))
+        self.controls.accept_configuration({'id': 10, 'result': {'turn': {'id': 'followup'}}})
         (self.root / '.harness').mkdir()
         (self.root / '.harness/manifest.json').write_text('{}')
+        await self.controls.observe(completed)
+        self.assertFalse(self.controls.completions)
+        completed['params']['turn']['id'] = 'followup'
         await self.controls.observe(completed)
         await self.controls.observe(completed)
         await asyncio.gather(*list(self.controls.completions.values()))
@@ -152,7 +256,7 @@ class LocalControls(unittest.IsolatedAsyncioTestCase):
     async def test_slow_completion_does_not_block_native_events_and_is_cancelled_on_close(self):
         (self.root / '.harness').mkdir()
         (self.root / '.harness/manifest.json').write_text('{}')
-        self.controls.configuring['thread'] = (self.root, 'init', None)
+        self.accepted_setup('init', 'real-turn')
         started, cancelled = asyncio.Event(), asyncio.Event()
         async def pending(*args, **kwargs):
             started.set()
@@ -268,6 +372,7 @@ class LocalControls(unittest.IsolatedAsyncioTestCase):
         policy = SimpleNamespace(refresh_needed=False, observer=SimpleNamespace(cwd=self.root))
         launches = []
         first = SimpleNamespace(error=None, after_exit={'action': 'switch', 'root': str(target), 'resume': True}, connect=None)
+        first.after_exit_target = management_relay.target_identity(target)
         second = SimpleNamespace(error=None, after_exit=None, connect=None)
         for relay in (first, second):
             relay.client = lambda port, args: (['codex', *args], {})
@@ -286,12 +391,38 @@ class LocalControls(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(policy.observer.cwd, target)
         self.assertTrue(policy.refresh_needed)
 
+    async def test_exit_rechecks_queued_target_before_any_write_or_launch(self):
+        """Refuse a path now naming another project for all queued project operations."""
+        from harness_cli import auto_relay
+        target = self.root / 'target'
+        target.mkdir()
+        identity = management_relay.target_identity(target)
+        target.rename(self.root / 'previous')
+        target.mkdir()
+        server = mock.MagicMock()
+        server.sockets = [SimpleNamespace(getsockname=lambda: ('127.0.0.1', 1))]
+        context = mock.MagicMock()
+        context.__aenter__ = mock.AsyncMock(return_value=server)
+        context.__aexit__ = mock.AsyncMock(return_value=False)
+        for kind in ('switch', 'configure', 'jev'):
+            first = SimpleNamespace(error=None, after_exit={'action': kind, 'root': str(target)}, connect=None,
+                                    after_exit_target=identity, client=lambda port, args: (['codex'], {}))
+            process = SimpleNamespace(wait=mock.AsyncMock(return_value=0), returncode=0)
+            with self.subTest(action=kind), mock.patch.object(auto_relay, 'dependency', return_value=lambda *a, **kw: context), \
+                 mock.patch.object(auto_relay, 'Relay', return_value=first), mock.patch('asyncio.create_subprocess_exec', return_value=process) as spawn, \
+                 mock.patch('harness_cli.workspace_context.prepare_existing') as prepare:
+                with self.assertRaisesRegex(ValueError, 'location changed'):
+                    await auto_relay.run('codex', [], {}, auto_relay.Policy())
+                spawn.assert_awaited_once()
+                prepare.assert_not_called()
+
     async def test_queued_missing_project_prepares_then_launches_only_its_approved_brief(self):
         from harness_cli import auto_relay
         target = self.root / 'new project'
         policy = SimpleNamespace(refresh_needed=False, observer=None)
         launches = []
         first = SimpleNamespace(error=None, after_exit={'action': 'configure', 'root': str(target), 'command': 'init', 'arguments': ['--goal', 'Approved goal']}, connect=None)
+        first.after_exit_target = management_relay.target_identity(target)
         second = SimpleNamespace(error=None, after_exit=None, connect=None)
         for relay in (first, second):
             relay.client = lambda port, args: (['codex', *args], {})
@@ -407,6 +538,35 @@ class LocalControls(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, 'own conversation'):
             await self.controls.intercept(self.request('/harnex/init --project ' + json.dumps(str(other)) + ' --goal "test"'))
         self.controls.cli.assert_not_called()
+
+    async def test_implicit_parent_cannot_change_conversation_target(self):
+        """Never install a parent generator in response to a child conversation's direct brief."""
+        (self.root / '.harness').mkdir()
+        (self.root / '.harness/manifest.json').write_text('{}')
+        nested = self.root / 'child'
+        nested.mkdir()
+        self.call.return_value = {'thread': {'cwd': str(nested)}}
+        self.controls.cli = mock.AsyncMock()
+        for command in ('init', 'config'):
+            with self.assertRaisesRegex(ValueError, 'own conversation'):
+                await self.controls.intercept(self.request('/harnex/' + command + ' --goal "child project"'))
+        self.controls.cli.assert_not_called()
+        self.assertFalse(self.controls.pending_configurations)
+
+    async def test_replaced_or_newly_created_target_invalidates_confirmation(self):
+        """Cancel pending switch/configuration when the approved folder changes identity."""
+        target = self.root / 'project'
+        missing = management_relay.target_identity(target)
+        target.mkdir()
+        with self.assertRaisesRegex(ValueError, 'location changed'):
+            await self.controls.queue('thread', 'turn', {'action': 'configure', 'root': str(target)}, target=missing)
+        original = management_relay.target_identity(target)
+        target.rename(self.root / 'previous')
+        target.mkdir()
+        for action in ('switch', 'jev', 'configure'):
+            with self.assertRaisesRegex(ValueError, 'location changed'):
+                await self.controls.queue('thread', 'turn', {'action': action, 'root': str(target)}, target=original)
+        self.assertIsNone(self.relay.after_exit)
 
     async def test_explicit_target_does_not_select_parent_harness(self):
         (self.root / '.harness').mkdir()

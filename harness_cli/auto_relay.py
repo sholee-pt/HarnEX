@@ -377,6 +377,7 @@ class Relay:
         self.connection_lock = asyncio.Lock()
         self.error = None
         self.after_exit = None
+        self.after_exit_target = None
 
     def client(self, port, args=()):
         command = [self.binary, '--remote', f'ws://127.0.0.1:{port}', '--remote-auth-token-env', self.auth_env, *args]
@@ -428,13 +429,15 @@ class Relay:
             process.stdin.write((json.dumps(message) + '\n').encode())
             await process.stdin.drain()
 
-        async def call(method, params, *, raw=False):
+        async def call(method, params, *, raw=False, setup=None):
             nonlocal sequence
             sequence += 1
             identity = prefix + str(sequence)
             future = asyncio.get_running_loop().create_future()
             internal[identity] = future
             try:
+                if setup is not None:
+                    controls.pending_configurations[identity] = setup
                 await write({'id': identity, 'method': method, 'params': params})
                 response = await asyncio.wait_for(future, 15)
                 if raw:
@@ -444,6 +447,7 @@ class Relay:
                 return response.get('result') or {}
             finally:
                 internal.pop(identity, None)
+                controls.pending_configurations.pop(identity, None)
 
         async def refresh():
             data, cursors, cursor = [], set(), None
@@ -470,11 +474,11 @@ class Relay:
         from .management_relay import Controls
         async def send(message):
             await websocket.send(json.dumps(message))
-        async def submit(params):
+        async def submit(params, *, setup=None):
             if not self.policy.loaded or self.policy.refresh_needed:
                 await asyncio.wait_for(refresh(), 20)
             request = self.policy.request('turn/start', params)
-            response = await call('turn/start', request, raw=True)
+            response = await call('turn/start', request, raw=True, setup=setup)
             self.policy.response(response, 'turn/start', params)
             await notices()
             if 'error' in response:
@@ -513,6 +517,8 @@ class Relay:
                 except (ValueError, TimeoutError) as error:
                     if 'id' not in message:
                         raise
+                    if method == 'turn/start':
+                        controls.pending_configurations.pop(message['id'], None)
                     await websocket.send(json.dumps({'id': message['id'], 'error': {'code': -32602,
                         'message': str(error) or 'Model metadata lookup timed out; no task was submitted.'}}))
                     continue
@@ -527,6 +533,8 @@ class Relay:
             while raw := await process.stdout.readline():
                 message = json.loads(raw)
                 identity = message.get('id')
+                if 'method' not in message:
+                    controls.accept_configuration(message)
                 if 'method' not in message and isinstance(identity, str) and identity.startswith(prefix):
                     future = internal.get(identity)
                     if future is not None and not future.done():
@@ -577,12 +585,17 @@ class Relay:
 
 
 async def run(binary, args, env, policy):
+    from .management_relay import check_target, target_identity
+    from .paths import project_root, project_target
     serve = dependency()
+    launch_target = None
     while True:
         relay = Relay(binary, env, args=args, policy=policy)
         async with serve(relay.connect, '127.0.0.1', 0, max_size=MAX_MESSAGE, max_queue=16, compression=None) as server:
             port = server.sockets[0].getsockname()[1]
             command, client_env = relay.client(port, args)
+            if launch_target is not None:
+                check_target(working_directory(args), launch_target)
             process = await asyncio.create_subprocess_exec(*command, env=client_env)
             try:
                 code = await process.wait()
@@ -596,25 +609,28 @@ async def run(binary, args, env, policy):
         selected = relay.after_exit
         if code or not selected:
             return code
+        if selected['action'] in {'configure', 'switch', 'jev'}:
+            resolve = project_target if selected['action'] == 'configure' else project_root
+            root = resolve(selected['root'])
+            if str(root) != selected['root']:
+                raise ValueError('Queued project location changed; action cancelled.')
+            launch_target = relay.after_exit_target
+            check_target(root, launch_target)
         if selected['action'] in {'update', 'uninstall', 'jev'}:
             action = selected['action']
             arguments = [action] if action != 'jev' else ['jev', selected['operation'], '--project', selected['root']]
             command = [sys.executable, '-B', str(Path(__file__).resolve().parents[1] / 'harness.py'), '--no-update-check', *arguments]
             process = await asyncio.create_subprocess_exec(*command, env=env)
             return await process.wait()
-        from .paths import project_root, project_target
-        if selected['action'] == 'configure':
-            root = project_target(selected['root'])
-            if str(root) != selected['root']:
-                raise ValueError('Queued project location changed; configuration was not started.')
-            if not root.exists():
-                command = [sys.executable, '-B', str(Path(__file__).resolve().parents[1] / 'harness.py'), '--no-update-check', 'init', '--install-only', '--project', str(root)]
-                process = await asyncio.create_subprocess_exec(*command, env=env)
-                code = await process.wait()
-                if code:
-                    return code
-        else:
-            root = project_root(selected['root'])
+        if selected['action'] == 'configure' and not root.exists():
+            command = [sys.executable, '-B', str(Path(__file__).resolve().parents[1] / 'harness.py'), '--no-update-check', 'init', '--install-only', '--project', str(root)]
+            process = await asyncio.create_subprocess_exec(*command, env=env)
+            code = await process.wait()
+            if code:
+                return code
+            if project_root(root) != root:
+                raise ValueError('Queued project location changed during preparation; configuration cancelled.')
+            launch_target = target_identity(root)
         from .workspace_context import prepare_existing
         prepare_existing(root, [str(binary)], selected=True)
         # A new native launch reads the target instructions and permission policy.
