@@ -10,6 +10,14 @@ import tomllib
 
 from .paths import checked_path
 
+MAX_HOOK_BYTES = 256 * 1024
+
+
+def check_size(content):
+    """Reject changes that would prevent subsequent inspection or rollback."""
+    if content is not None and len(content) > MAX_HOOK_BYTES:
+        raise ValueError('Updated hook configuration is too large; preserve it for manual review')
+
 
 def receipt(content):
     value = json.loads(content)
@@ -142,6 +150,7 @@ def restore_trust(content, records):
 def replace_file(path, before, after):
     from .maintenance import _hook_snapshot
     from .shell import _replace_profile
+    check_size(after)
     path = checked_path(path)
     if _hook_snapshot(path) != before:
         raise ValueError('Hook settings changed concurrently; user edits preserved')

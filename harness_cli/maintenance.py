@@ -71,12 +71,13 @@ def helper(source_root, root, arguments, *, capture=True):
 
 
 def _hook_snapshot(path):
+    from .hook_state import MAX_HOOK_BYTES
     checked_path(path)
     if not path.exists():
         return None
     with path.open('rb') as stream:
-        content = stream.read(256 * 1024 + 1)
-    if len(content) > 256 * 1024:
+        content = stream.read(MAX_HOOK_BYTES + 1)
+    if len(content) > MAX_HOOK_BYTES:
         raise ValueError('Existing hook configuration is too large; preserve it for manual review')
     return content
 
@@ -197,6 +198,10 @@ def install_hooks(source_root, *, codex_home=None, tool_home=None):
         saved['trust'] = trust
     receipt_changed = original_receipt is None or json.loads(original_receipt) != saved
     changes = ([(path, value, original)] if changed else []) + ([(receipt, saved, original_receipt)] if receipt_changed else [])
+    from .hook_state import check_size, encoded
+    for _, content, _ in changes:
+        check_size(encoded(content))
+    applied = []
     try:
         if _hook_snapshot(receipt) != original_receipt:
             raise ValueError('Hook ownership changed during installation; concurrent edits preserved')
@@ -204,11 +209,14 @@ def install_hooks(source_root, *, codex_home=None, tool_home=None):
             raise ValueError('Hook settings changed during installation; concurrent edits preserved')
         # On migration the previous receipt identifies the command being replaced.
         for target, content, before_bytes in changes:
-            _write_json(target, content, expected=before_bytes)
+            identity = _write_json(target, content, expected=before_bytes)
+            applied.append((target, content, before_bytes, identity))
     except BaseException:
-        for target, content, before_bytes in reversed(changes):
-            written = (json.dumps(content, indent=2, sort_keys=True) + '\n').encode('utf-8')
-            if _hook_snapshot(target) == written:
+        for target, content, before_bytes, identity in reversed(applied):
+            written = encoded(content)
+            if target == path and _hook_snapshot(receipt) != original_receipt:
+                continue
+            if _hook_snapshot(target) == written and os.path.samestat(identity, target.stat()):
                 if before_bytes is None:
                     target.unlink()
                 else:
@@ -241,7 +249,7 @@ def removal_plan(data_root, *, codex_home=None, installed=None):
     if not receipt.is_file():
         return {'state': 'absent'}
     from .distribution import installed_status
-    from .hook_state import encoded, receipt as read_receipt, restore_trust
+    from .hook_state import check_size, encoded, receipt as read_receipt, restore_trust
     original_receipt = _hook_snapshot(receipt)
     if original_receipt is None:
         return {'state': 'absent'}
@@ -300,6 +308,8 @@ def removal_plan(data_root, *, codex_home=None, installed=None):
     if preserved:
         warnings.append('Customized or duplicate hook definitions were preserved in hooks.json. Review /hooks for stale HarnEX commands after removal.')
     changes.append((receipt, original_receipt, None))
+    for _, _, after in changes:
+        check_size(after)
     return {'state': 'remove', 'handlers': removed, 'changes': changes, 'warnings': warnings}
 
 

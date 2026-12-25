@@ -230,7 +230,8 @@ def _read_json(path: Path, *, max_bytes: int = 4 * 1024 * 1024) -> dict:
 _NO_EXPECTATION = object()
 
 
-def _write_json(path: Path, value: dict, *, expected=_NO_EXPECTATION) -> None:
+def _write_json(path: Path, value: dict, *, expected=_NO_EXPECTATION) -> os.stat_result:
+    """Publish metadata and return its staged identity for guarded rollback."""
     _path(path)
     from .installation_paths import record
     value = record(path, value, reverse=True)
@@ -251,7 +252,15 @@ def _write_json(path: Path, value: dict, *, expected=_NO_EXPECTATION) -> None:
                 raise DistributionError("Managed metadata changed during update; concurrent edits preserved")
             if current is not None:
                 Path(temporary).chmod(stat.S_IMODE(path.stat().st_mode))
-        os.replace(temporary, path)
+        identity = os.stat(temporary)
+        if expected is None:
+            try:
+                os.link(temporary, path)
+            except FileExistsError as exc:
+                raise DistributionError("Managed metadata appeared during update; concurrent edits preserved") from exc
+        else:
+            os.replace(temporary, path)
+        return identity
     finally:
         if os.path.lexists(temporary):
             os.unlink(temporary)

@@ -54,6 +54,74 @@ class MaintenanceTests(unittest.TestCase):
         self.hook('Stop', session='other-worker')
         self.assertEqual(self.manager.begin()['status'], 'claimed')
 
+    def test_interrupted_hook_setup_preserves_identical_concurrent_install(self):
+        """Do not undo identical definitions and ownership written by another setup."""
+        from harness_cli import maintenance as cli_maintenance
+        home = self.base / 'codex home'
+        snapshot = cli_maintenance._hook_snapshot
+        saved = {}
+        reads = []
+        def read(target):
+            """Finish a separate installation just before the initial comparison."""
+            reads.append(target)
+            if len(reads) == 3:
+                install_hooks(ROOT, codex_home=home, tool_home=self.base)
+                saved.update({p.name: p.read_bytes() for p in home.iterdir()})
+            return snapshot(target)
+        with mock.patch.object(cli_maintenance, '_hook_snapshot', side_effect=read):
+            with self.assertRaisesRegex(ValueError, 'ownership changed'):
+                install_hooks(ROOT, codex_home=home, tool_home=self.base)
+        self.assertEqual(len(saved), 2)
+        self.assertEqual({p.name: p.read_bytes() for p in home.iterdir()}, saved)
+
+    def test_hook_setup_refuses_oversized_result_before_writing(self):
+        """Account for escaped JSON bytes and new handlers before any file changes."""
+        from harness_cli.hook_state import MAX_HOOK_BYTES
+        home = self.base / 'codex home'
+        home.mkdir()
+        path = home / 'hooks.json'
+        before = json.dumps({'custom': 'x' * (MAX_HOOK_BYTES - 100)}).encode()
+        path.write_bytes(before)
+        with self.assertRaisesRegex(ValueError, 'too large'):
+            install_hooks(ROOT, codex_home=home, tool_home=self.base)
+        self.assertEqual(path.read_bytes(), before)
+        self.assertFalse((home / 'harness-maintenance-hooks.json').exists())
+
+    def test_hook_setup_preserves_concurrent_identical_receipt_after_first_write(self):
+        """Preserve a complete concurrent installation between the two publications."""
+        from harness_cli import distribution, hook_state
+        home = self.base / 'codex home'
+        writer = distribution._write_json
+        def complete(target, value, **kwargs):
+            """Write the final receipt on behalf of another installer."""
+            if target.name == 'harness-maintenance-hooks.json':
+                target.write_bytes(hook_state.encoded(value))
+            return writer(target, value, **kwargs)
+        with mock.patch.object(distribution, '_write_json', side_effect=complete):
+            with self.assertRaisesRegex(distribution.DistributionError, 'concurrent edits'):
+                install_hooks(ROOT, codex_home=home, tool_home=self.base)
+        self.assertFalse(install_hooks(ROOT, codex_home=home, tool_home=self.base)['changed'])
+
+    def test_hook_rollback_preserves_replacement_with_identical_bytes(self):
+        """A matching file written by another process is outside this rollback."""
+        from harness_cli import distribution
+        home = self.base / 'codex home'
+        path = home / 'hooks.json'
+        writer = distribution._write_json
+        def replace(target, value, **kwargs):
+            """Exchange the first file before the receipt write fails."""
+            if target != path:
+                copy = home / 'other.json'
+                copy.write_bytes(path.read_bytes())
+                copy.replace(path)
+                raise OSError('interrupted')
+            return writer(target, value, **kwargs)
+        with mock.patch.object(distribution, '_write_json', side_effect=replace):
+            with self.assertRaisesRegex(OSError, 'interrupted'):
+                install_hooks(ROOT, codex_home=home, tool_home=self.base)
+        self.assertTrue(path.exists())
+        self.assertFalse((home / 'harness-maintenance-hooks.json').exists())
+
     def test_hook_install_and_remove_preserve_concurrent_user_edits(self):
         from harness_cli import distribution, hook_state, maintenance as cli_maintenance
         home = self.base / 'codex home'
