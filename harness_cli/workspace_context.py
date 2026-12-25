@@ -75,6 +75,8 @@ def read(root):
     path = checked_path(root / PATH)
     if not path.exists():
         return None
+    if not path.is_file():
+        raise ValueError('Workspace context must be a regular file; existing content was preserved.')
     if path.stat().st_size > 65536:
         raise ValueError('Workspace context is too large; existing content was preserved.')
     value = json.loads(path.read_text(encoding='utf-8'))
@@ -87,8 +89,9 @@ def read(root):
             or not isinstance(value.get('hosts'), dict) or len(value['hosts']) > 16):
         raise ValueError('Unowned or modified workspace context was preserved.')
     for record in value['hosts'].values():
-        if (not isinstance(record, dict) or record.get('status') not in STATES
-                or type(record.get('time')) not in (float, int) or not isinstance(record.get('fingerprint'), str)):
+        if (not isinstance(record, dict) or not isinstance(record.get('status'), str) or record['status'] not in STATES
+                or type(record.get('time')) not in (float, int) or not 0 <= record['time'] <= sys.float_info.max
+                or not isinstance(record.get('fingerprint'), str)):
             raise ValueError('Invalid host context was preserved.')
     return value
 

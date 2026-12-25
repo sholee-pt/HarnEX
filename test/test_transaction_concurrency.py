@@ -51,6 +51,24 @@ class TransactionConcurrencyTests(unittest.TestCase):
         self.assertEqual(target.read_bytes(), b'alpha')
         self.assertEqual(transaction.load_journal(self.root), journal)
 
+    def test_a_journal_cannot_claim_its_own_backups_are_orphaned(self):
+        """Derive orphaned status from journal absence, never a journal's state field."""
+        journal = self.prepare('alpha')
+        stage = self.root / journal['operations'][0]['stage']
+        path = transaction.journal_path(self.root)
+        for state in ('orphaned-workspace', 'orphaned-removal-workspace'):
+            path.write_text(json.dumps({**journal, 'state': state}), encoding='utf-8')
+            self.assertEqual(harness_state.transaction_status(self.root)['state'], 'invalid')
+            self.assertFalse(transaction.inspect_transaction(self.root)['cleanupAllowed'])
+            with self.assertRaises(transaction.TransactionError):
+                transaction.clean_orphaned_workspace(self.root)
+            self.assertEqual(stage.read_bytes(), b'alpha')
+        with mock.patch.object(harness_state, 'transaction_status', return_value={'state': 'orphaned-workspace'}):
+            self.assertFalse(transaction.inspect_transaction(self.root)['cleanupAllowed'])
+            with self.assertRaisesRegex(transaction.TransactionError, 'journal appeared'):
+                transaction.clean_orphaned_workspace(self.root)
+        self.assertEqual(stage.read_bytes(), b'alpha')
+
     def test_other_preparation_cannot_replace_journal_during_failed_apply(self):
         first = self.prepare('alpha', 'beta')
         attempted, finished = threading.Event(), threading.Event()

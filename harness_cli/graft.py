@@ -102,6 +102,8 @@ def _save(path, value):
 def _load(path):
     if not path.exists():
         return None
+    if not path.is_file():
+        raise RetrievalSettingsError(f'Retrieval settings must be a regular file; files were preserved: {path}')
     try:
         value = json.loads(path.read_text(encoding='utf-8'))
     except (UnicodeError, json.JSONDecodeError) as exc:
@@ -215,6 +217,7 @@ def automatic(root, source_root, *, disabled=False):
 
 
 def _invoke(source_root, root, cache, settings, action, *, timeout, question='', limit=6, max_chars=12000, advice=False):
+    cache = checked_path(cache)
     package = Path(settings['package'])
     metadata = json.loads((package / 'package.json').read_text(encoding='utf-8'))
     if not isinstance(metadata, dict) or metadata.get('name') != '@nanonets/graft' or metadata.get('version') != PACKAGE_VERSION:

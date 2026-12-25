@@ -190,9 +190,21 @@ def save(path, state):
 
 
 def run_check(command, root, timeout):
-    process = subprocess.Popen(command, cwd=root, stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=os.name != 'nt',
-        creationflags=getattr(subprocess, 'CREATE_NEW_PROCESS_GROUP', 0) if os.name == 'nt' else 0)
+    """Accept a successful check only after confirming cleanup of its process tree."""
+    options = dict(cwd=root, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if os.name == 'nt':
+        from harness_windows_job import popen
+        process, job = popen(command, **options)
+        try:
+            passed = process.wait(timeout=timeout) == 0
+        finally:
+            try:
+                cleanup_verified = job.terminate_and_verify()
+            finally:
+                job.close()
+                process.wait(timeout=2)
+        return passed and cleanup_verified
+    process = subprocess.Popen(command, start_new_session=True, **options)
     try:
         passed = process.wait(timeout=timeout) == 0
     finally:

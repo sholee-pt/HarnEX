@@ -77,13 +77,22 @@ class Controls:
 
     async def cli(self, root, arguments, *, timeout=60, global_command=False, output_limit=96 * 1024):
         env = {**self.relay.env, 'HARNESS_NO_UPDATE_CHECK': '1', 'PYTHONIOENCODING': 'utf-8'}
-        starting = asyncio.create_task(asyncio.create_subprocess_exec(sys.executable, '-B', str(self.source / 'harness.py'),
+        job = None
+        if os.name == 'nt':
+            from .windows_job import spawn
+        else:
+            spawn = asyncio.create_subprocess_exec
+        starting = asyncio.create_task(spawn(sys.executable, '-B', str(self.source / 'harness.py'),
             '--no-update-check', *arguments, *([] if global_command else ['--project', str(root)]), stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT, env=env, cwd=root, start_new_session=True))
         interrupted = False
         while True:
             try:
-                process = await asyncio.shield(starting)
+                started = await asyncio.shield(starting)
+                if os.name == 'nt':
+                    process, job = started
+                else:
+                    process = started
                 break
             except asyncio.CancelledError:
                 if starting.cancelled():
@@ -100,14 +109,14 @@ class Controls:
                     length += len(chunks[-1])
             await process.wait()
         async def stop():
-            if os.name == 'posix' or process.returncode is None:
+            if job is not None:
+                job.close()
+                await asyncio.wait_for(process.wait(), 5)
+            else:
                 try:
-                    if os.name == 'posix':
-                        # Let Python helpers unwind and reap separately grouped
-                        # npm, sandbox probes and native metadata subprocesses.
-                        os.killpg(process.pid, signal.SIGINT)
-                    else:
-                        process.terminate()
+                    # Let Python helpers unwind and reap separately grouped
+                    # npm, sandbox probes and native metadata subprocesses.
+                    os.killpg(process.pid, signal.SIGINT)
                 except ProcessLookupError:
                     pass
                 try:
@@ -118,10 +127,7 @@ class Controls:
                     # A completed leader does not establish that its children
                     # stopped; some helpers also close their inherited output.
                     try:
-                        if os.name == 'posix':
-                            os.killpg(process.pid, signal.SIGKILL)
-                        else:
-                            process.kill()
+                        os.killpg(process.pid, signal.SIGKILL)
                     except ProcessLookupError:
                         pass
                     await asyncio.wait_for(process.wait(), 5)

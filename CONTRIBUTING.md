@@ -4,7 +4,7 @@ Changes should keep HarnEX small, runtime-native, and safe to rerun. See the lic
 
 ## Branches
 
-- HarnEX development branches use `vX.Y.Z-beta`, with tags such as `v0.37.0-beta`. These are HarnEX versions, not Codex product versions.
+- HarnEX development branches use `vX.Y.Z-beta`, with tags such as `v0.38.0-beta`. These are HarnEX versions, not Codex product versions.
 - This repository contains the Codex edition only.
 - X marks major or large-scale changes; Y covers minor features, improvements, refactoring and optimization; Z covers bug fixes. Explanatory documentation-only changes do not increment the version.
 - Start a new version branch from the latest verified release branch. See [versioning](docs/versioning.md) for the current policy and historical label migrations.
@@ -71,7 +71,7 @@ conda run -n harness python build/build_release.py --output /tmp/harness-dist
 
 Build output must be outside the repository. Only local development builds may use `--allow-dirty`.
 
-Linux integration checks run in the manual Linux workflow. A separately authorized Windows release runs its own regression, installer, upgrade and native TUI checks; ordinary pushes start neither workflow. For example:
+Linux integration checks run in the manual Linux workflow. A separately authorized Windows release runs its own regression, installer, upgrade and official Windows relay checks; ordinary pushes start neither workflow. For example:
 
 ```bash
 conda run -n harness python test/integration/prepare_release_baselines.py --output /tmp/harness-baselines

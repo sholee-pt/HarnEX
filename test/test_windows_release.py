@@ -1,6 +1,7 @@
 """One-off Windows publication must preserve Linux assets and source identity."""
 import json
 from pathlib import Path
+import shutil
 import tempfile
 import unittest
 from unittest import mock
@@ -85,6 +86,88 @@ class WindowsReleaseTests(unittest.TestCase):
         self.save_sums()
         self.assertEqual(release.prepare(self.dist, self.published, self.commit), (merged, sums, additions))
 
+    def test_official_windows_supplement_publishes_only_zip_and_installer(self):
+        """Require the same Linux source and allow idempotent publication without a patched UI."""
+        version = '0.38.0-beta'
+        dist = self.root / 'official'
+        bootstraps = {name: (ROOT / 'installer' / name).read_bytes() for name in ('install_harnex.sh', 'install_harnex.ps1')}
+        incoming = write_artifacts(dist, version, self.commit, {'harness.py': b'fixture'}, bootstraps, platform='both')
+        self.original = {key: value for key, value in incoming.items() if not key.startswith('windows')}
+        self.original['platforms'] = ['linux']
+        self.old_sums = {key: value for key, value in release.checksums(dist / 'SHA256SUMS').items() if key.endswith(('-linux.tar.gz', '.sh'))}
+        self.save_original()
+        self.save_sums()
+        merged, sums, additions = release.prepare(dist, self.published, self.commit)
+        self.assertEqual(set(additions), {'install_harnex.ps1', 'harness-codex-0.38.0-beta-windows.zip'})
+        self.assertNotIn('nativeUi', merged)
+        self.assertEqual(merged['platforms'], ['linux', 'windows'])
+        self.assertEqual(len(sums), 4)
+        self.original, self.old_sums = merged, sums
+        self.save_original()
+        self.save_sums()
+        self.assertEqual(release.prepare(dist, self.published, self.commit), (merged, sums, additions))
+        notes = release.notes('Linux instructions.', version)
+        self.assertIn('official Windows Codex CLI', notes)
+        self.assertIn('-Existing reuse', notes)
+        self.assertNotIn('harness-codex-ui-', notes)
+
+    def test_interrupted_metadata_upload_keeps_windows_undiscoverable_until_retry(self):
+        """Expose the Windows installer only after the checksums are published."""
+        version = '0.38.0-beta'
+        bootstrap = 'install_harnex.ps1'
+        bootstraps = {name: (ROOT / 'installer' / name).read_bytes() for name in ('install_harnex.sh', bootstrap)}
+        dist = self.root / 'official'
+        write_artifacts(dist, version, self.commit, {'harness.py': b'fixture'}, bootstraps, platform='both')
+        remote = self.root / 'linux'
+        write_artifacts(remote, version, self.commit, {'harness.py': b'fixture'}, bootstraps, platform='linux')
+        uploads = []
+
+        def gh(arguments, **kwargs):
+            """Simulate a failed checksum upload followed by an idempotent retry."""
+            if arguments[1:3] == ['release', 'view']:
+                return json.dumps({'isDraft': False, 'assets': [{'name': p.name} for p in remote.iterdir()], 'body': ''})
+            if arguments[1] == 'api':
+                return json.dumps({'object': {'type': 'commit', 'sha': self.commit}})
+            if arguments[2] == 'download':
+                target = Path(arguments[arguments.index('--dir') + 1])
+                for i, arg in enumerate(arguments):
+                    if arg == '--pattern':
+                        shutil.copyfile(remote / arguments[i + 1], target / arguments[i + 1])
+            elif arguments[2] == 'upload':
+                asset = Path(arguments[4])
+                if asset.name == 'SHA256SUMS' and interrupt:
+                    raise OSError('interrupted upload')
+                shutil.copyfile(asset, remote / asset.name)
+                uploads.append(asset.name)
+            return ''
+
+        interrupt = True
+        with mock.patch.object(release.subprocess, 'check_output', side_effect=gh):
+            with self.assertRaisesRegex(OSError, 'interrupted upload'):
+                release.publish(dist, self.commit, 'sholee-pt/HarnEX')
+            self.assertFalse((remote / bootstrap).exists())
+            interrupt = False
+            release.publish(dist, self.commit, 'sholee-pt/HarnEX')
+        self.assertEqual(uploads, [f'harness-codex-{version}-windows.zip', 'build.json', 'SHA256SUMS', bootstrap])
+
+    def test_missing_published_linux_archive_cannot_start_a_windows_upload(self):
+        """Remote Linux asset availability is checked before publishing the Windows supplement."""
+        def gh(arguments, **kwargs):
+            """Simulate valid metadata left behind after the Linux archive disappeared."""
+            if arguments[1:3] == ['release', 'view']:
+                return json.dumps({'isDraft': False, 'assets': [], 'body': ''})
+            if arguments[1] == 'api':
+                return json.dumps({'object': {'type': 'commit', 'sha': self.commit}})
+            self.assertEqual(arguments[1:3], ['release', 'download'])
+            target = Path(arguments[arguments.index('--dir') + 1])
+            for path in self.published.iterdir():
+                shutil.copyfile(path, target / path.name)
+            shutil.copyfile(self.dist / 'install_harnex.sh', target / 'install_harnex.sh')
+            return ''
+        with mock.patch.object(release.subprocess, 'check_output', side_effect=gh):
+            with self.assertRaisesRegex(ValueError, 'Published Linux asset'):
+                release.publish(self.dist, self.commit, 'sholee-pt/HarnEX')
+
     def test_changed_existing_windows_binary_is_never_replaced(self):
         self.old_sums[self.native] = 'e' * 64
         self.save_sums()
@@ -123,4 +206,8 @@ class WindowsReleaseTests(unittest.TestCase):
         for trigger in ('push:', 'pull_request:', 'workflow_run:', 'schedule:', 'workflow_call:'):
             self.assertNotIn('\n  ' + trigger, workflow)
         self.assertIn('\n  workflow_dispatch:', workflow)
+        self.assertIn('verify_windows_install.ps1', workflow)
+        self.assertIn('windows-official-relay.json', workflow)
+        self.assertNotIn('cargo build', workflow)
+        self.assertNotIn('build/native_ui/', workflow)
         self.assertNotIn('windows-latest', (ROOT / '.github/workflows/codex-beta.yml').read_text())

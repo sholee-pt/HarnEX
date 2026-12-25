@@ -28,12 +28,15 @@ class SelectionRequired(ValueError):
     """A recoverable selection error; never forward or replay the user's task."""
 
 
-def inference_error(message):
+def inference_error(message, method=None):
+    """Refresh on inference failures, excluding account and provider metadata errors."""
     error = message.get('error')
     if message.get('method') == 'error':
         error = (message.get('params') or {}).get('error')
+    elif method not in {'turn/start', 'turn/steer', 'thread/start', 'thread/resume', 'thread/fork', 'thread/settings/update'}:
+        return False
     text = str((error or {}).get('message', ''))[:4096].casefold() if isinstance(error, dict) else ''
-    return bool(re.search(r'model|reasoning|effort', text) and re.search(
+    return bool(re.search(r'\bmodel\b(?![ -]provider\b)|\breasoning\b|\beffort\b|reasoning_effort', text) and re.search(
         r'not found|not available|unavailable|no longer|does not exist|unsupported|not supported|invalid|not have access', text))
 
 
@@ -263,7 +266,7 @@ class Policy:
 
     def response(self, message, method, params):
         self.observe('response', message, method, params)
-        if inference_error(message):
+        if inference_error(message, method):
             self.refresh_needed = True
             self.warn(params.get('threadId') or (message.get('params') or {}).get('threadId'),
                 'HarnEX will refresh model availability before the next request. No failed task was replayed. Review its outcome before retrying.')
@@ -411,9 +414,15 @@ class Relay:
         internal = {}
         prefix = 'harness-catalog-' + secrets.token_hex(8) + '-'
         sequence = 0
-        process = await asyncio.create_subprocess_exec(self.binary, *self.args, 'app-server', '--listen', 'stdio://',
-            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
-            env=self.env, cwd=self.cwd, limit=MAX_MESSAGE, start_new_session=True)
+        command = [self.binary, *self.args, 'app-server', '--listen', 'stdio://']
+        options = dict(stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+                       env=self.env, cwd=self.cwd, limit=MAX_MESSAGE)
+        job = None
+        if os.name == 'nt':
+            from .windows_job import spawn
+            process, job = await spawn(*command, **options)
+        else:
+            process = await asyncio.create_subprocess_exec(*command, **options, start_new_session=True)
 
         async def write(message):
             process.stdin.write((json.dumps(message) + '\n').encode())
@@ -537,16 +546,19 @@ class Relay:
         except Exception:
             self.error = 'Codex protocol connection ended unexpectedly. Resume in native mode; no automatic replay was attempted.'
         finally:
-            await controls.close()
-            for task in tasks:
-                task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
-            if os.name == 'posix' or process.returncode is None:
+            try:
+                await controls.close()
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+            finally:
+                if job is not None:
+                    job.close()
+            if job is not None:
+                await asyncio.wait_for(process.wait(), 5)
+            else:
                 try:
-                    if os.name == 'posix':
-                        os.killpg(process.pid, signal.SIGTERM)
-                    else:
-                        process.terminate()
+                    os.killpg(process.pid, signal.SIGTERM)
                 except ProcessLookupError:
                     pass
                 try:
@@ -557,10 +569,7 @@ class Relay:
                     # The group can outlive its leader, including after a clean
                     # backend exit. Never leave its children running on disconnect.
                     try:
-                        if os.name == 'posix':
-                            os.killpg(process.pid, signal.SIGKILL)
-                        else:
-                            process.kill()
+                        os.killpg(process.pid, signal.SIGKILL)
                     except ProcessLookupError:
                         pass
                     await asyncio.wait_for(process.wait(), 5)

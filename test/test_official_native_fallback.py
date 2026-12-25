@@ -15,6 +15,7 @@ from harness_cli import auto_relay, codex_entry, codex_integration, main, offici
 
 class NativeFallbackTests(unittest.TestCase):
     def setUp(self):
+        self.enterContext(mock.patch.object(official_codex, 'target', return_value='x86_64-unknown-linux-musl'))
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
@@ -32,8 +33,7 @@ class NativeFallbackTests(unittest.TestCase):
 
     def install(self, version='0.158.0', *, error=None, fallback=None, corrupt=False, prefer_auto=False):
         selected = {'updateAvailable': True, 'release': {'tag_name': 'rust-v' + version, 'assets': [self.asset]}}
-        with mock.patch.object(official_codex, 'target', return_value='x86_64-unknown-linux-musl'), \
-             mock.patch.object(release_updates, 'request', side_effect=lambda *args, **kwargs: io.BytesIO(b'corrupt' if corrupt else self.archive.read_bytes())), \
+        with mock.patch.object(release_updates, 'request', side_effect=lambda *args, **kwargs: io.BytesIO(b'corrupt' if corrupt else self.archive.read_bytes())), \
              mock.patch.object(official_codex.subprocess, 'run', return_value=SimpleNamespace(stdout='codex-cli ' + version + '\n')), \
              mock.patch.object(codex_entry, 'compatible', side_effect=error):
             return official_codex.install(self.data, selected=selected, native_fallback=fallback, prefer_auto=prefer_auto)
@@ -110,7 +110,7 @@ class NativeFallbackTests(unittest.TestCase):
              mock.patch.object(codex_entry, 'update_choices', return_value=False), \
              mock.patch.object(codex_entry, 'compatible') as compatible, \
              mock.patch.object(auto_relay, 'run') as run, \
-             mock.patch.object(codex_entry.os, 'execve', side_effect=RuntimeError('native executed')) as execute, \
+             mock.patch.object(codex_entry, '_execute', side_effect=RuntimeError('native executed')) as execute, \
              mock.patch.dict(os.environ, {}, clear=True):
             with self.assertRaisesRegex(RuntimeError, 'native executed'):
                 codex_entry.main(args)

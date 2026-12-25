@@ -9,11 +9,13 @@ param(
     [ValidateSet('compatible', 'check', 'off')][string]$AutoUpdate = 'compatible',
     [ValidateSet('ask', 'reuse', 'reset')][string]$Existing = 'ask',
     [switch]$NoModifyPath,
+    [switch]$NoCodexIntegration,
     [switch]$Help
 )
 $ErrorActionPreference = 'Stop'
 if ($Help) {
-    Write-Output 'Install HarnEX on Windows x64. Options: -CondaExe PATH, -CondaHome PATH (isolated Miniforge), -DataDir PATH, -BinDir PATH, -AutoUpdate compatible|check|off, -Existing ask|reuse|reset, -NoModifyPath.'
+    Write-Output 'Install HarnEX on Windows x64. Options: -CondaExe PATH, -CondaHome PATH (isolated Miniforge), -DataDir PATH, -BinDir PATH, -AutoUpdate compatible|check|off, -Existing ask|reuse|reset, -NoModifyPath, -NoCodexIntegration.'
+    Write-Output 'Default setup downloads official Codex CLI separately. Either -NoModifyPath or -NoCodexIntegration skips Codex setup.'
     return
 }
 if ($env:OS -ne 'Windows_NT' -or -not [Environment]::Is64BitProcess -or $env:PROCESSOR_ARCHITECTURE -ne 'AMD64') {
@@ -124,11 +126,27 @@ function Complete-HarnessStep {
 Write-Host "`nHarnEX installer`n================================`nDetailed log: $installLog"
 Start-HarnessStep '[1/3] Checking installation tools'
 $ownedRuntime = $null
+$defaultRuntime = "$DataDir-runtime"
 $runtimeReference = Join-Path $DataDir 'runtime.json'
 if (Test-Path -LiteralPath $runtimeReference -PathType Leaf) {
     Assert-HarnessPath $runtimeReference
-    $ownedRuntime = (Get-Content -LiteralPath $runtimeReference -Raw | ConvertFrom-Json).root
+    $ownedRuntime = (Get-Content -LiteralPath $runtimeReference -Raw -Encoding UTF8 | ConvertFrom-Json).root
     Assert-HarnessPath $ownedRuntime
+} elseif (-not $CondaHome -and (Test-Path -LiteralPath $defaultRuntime) -and
+          -not (Test-Path -LiteralPath (Join-Path $DataDir 'active.json'))) {
+    # An interrupted first install has no inventory. Keep the whole directory
+    # separate so a retry never claims files added after the interruption.
+    $marker = Join-Path $defaultRuntime '.harness-runtime-owner'
+    Assert-HarnessPath $marker
+    if (-not (Test-Path -LiteralPath $marker -PathType Leaf) -or
+        (Get-Item -LiteralPath $marker -Force).Length -gt 65536 -or
+        [IO.File]::ReadAllText($marker) -cne "harness-codex runtime v1`n$DataDir`n") {
+        throw "Existing runtime directory preserved: $defaultRuntime"
+    }
+    $notice = "Preserved incomplete HarnEX runtime for review: $defaultRuntime"
+    Write-Host $notice
+    [IO.File]::AppendAllText($installLog, "$notice`n")
+    $defaultRuntime += '.retry.' + [guid]::NewGuid().ToString('N')
 }
 # Do not activate Conda or change the caller's project Python environment.
 $condaCommand = $null
@@ -149,7 +167,7 @@ if ($CondaExe) {
     }
 }
 if (-not $condaCommand) {
-    if (-not $CondaHome) { $CondaHome = "$DataDir-runtime" }
+    if (-not $CondaHome) { $CondaHome = $defaultRuntime }
     $CondaHome = [IO.Path]::GetFullPath($CondaHome)
     Assert-HarnessPath $CondaHome
     if ($CondaHome -match '[%!"\r\n]') { throw 'Miniforge installation path contains unsupported characters.' }
@@ -220,9 +238,9 @@ if ($existingEnvironments.Count) {
     $environmentSelector = @('--prefix', $expectedEnvironment)
 }
 if (-not $ownedRuntime -and -not $CondaHome -and -not (Test-Path -LiteralPath (Join-Path $DataDir 'active.json'))) {
-    $ownedRuntime = "$DataDir-runtime"
+    $ownedRuntime = $defaultRuntime
     if (Test-Path -LiteralPath $ownedRuntime) { throw "Existing runtime directory preserved: $ownedRuntime" }
-    [void][IO.Directory]::CreateDirectory($ownedRuntime)
+    New-Item -ItemType Directory -Path $ownedRuntime -ErrorAction Stop | Out-Null
 }
 if ($ownedRuntime) {
     Assert-HarnessPath $ownedRuntime
@@ -271,17 +289,35 @@ $env:HARNESS_INSTALL_EXPECTED_PREFIX = $expectedEnvironment
 $installArguments = @('run', '--no-capture-output') + $environmentSelector + @($selectedPython, '-B', (Join-Path $SourceRoot 'harness.py'), 'install', '--data-dir', $DataDir, '--bin-dir', $BinDir, '--auto-update', $AutoUpdate, '--existing', $Existing)
 if ($ownedRuntime) { $installArguments += @('--owned-runtime', $ownedRuntime) }
 if ($NoModifyPath) { $installArguments += '--no-modify-path' }
-try { $installOutput = Invoke-HarnessConda @installArguments }
+if ($NoCodexIntegration) { $installArguments += '--no-codex-integration' }
+try {
+    if (-not $NoModifyPath -and -not $NoCodexIntegration) {
+        # Prepare the transport before the installer seals its runtime inventory.
+        $transport = 'import sys; sys.path.insert(0, sys.argv[1]); from harness_cli.auto_relay import dependency; dependency(install=True)'
+        Invoke-HarnessConda run --no-capture-output @environmentSelector $selectedPython -B -c $transport $SourceRoot | Out-Null
+        if ($condaExit -ne 0) { throw "Unable to prepare the Codex transport (exit $condaExit)." }
+    }
+    $installOutput = Invoke-HarnessConda @installArguments
+}
 finally { $env:HARNESS_INSTALL_EXPECTED_PREFIX = $previousExpectedPrefix }
 if ($condaExit -ne 0) { throw "HarnEX installation failed (exit $condaExit)." }
 if (-not $NoModifyPath) {
     if (-not @($env:Path -split ';' | Where-Object { $_.TrimEnd('\') -ieq $BinDir.TrimEnd('\') }).Count) {
         $env:Path = "$BinDir;$env:Path"
     }
+    if (-not $NoCodexIntegration) {
+        $codexBin = Join-Path $DataDir 'codex-bin'
+        if (-not (Test-Path -LiteralPath (Join-Path $codexBin 'codex.cmd') -PathType Leaf)) {
+            throw 'The official Codex command was not registered. Inspect the installation log before retrying.'
+        }
+        $remaining = @($env:Path -split ';' | Where-Object { $_.TrimEnd('\') -ine $codexBin })
+        $env:Path = (@($codexBin) + $remaining) -join ';'
+    }
 }
 Complete-HarnessStep
 # Keep the CLI receipt contract intact; replay only its existing human summary.
 $installOutput | Where-Object { $_ -like 'Installed *' } | ForEach-Object { Write-Host $_ }
+$installOutput | Where-Object { $_ -like 'Ready: *' } | ForEach-Object { Write-Host $_ }
 if (-not $NoModifyPath) { Write-Host 'Ready in this PowerShell session: harnex --version' }
 Write-Host "Installation complete. Detailed log: $installLog"
 } catch {

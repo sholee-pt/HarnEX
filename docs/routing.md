@@ -1,6 +1,6 @@
 # Official Codex CLI with HarnEX Auto
 
-This page describes the Linux adapter for official Codex CLI packages. Windows x86_64 integration requires a separately published, HarnEX-versioned native Codex CLI package with Auto; its installation and update path is described in [installation](installation.md). The Linux adapter's management menu, protocol checks and independent Codex updates do not describe the Windows package.
+The adapter connects unmodified official Codex CLI packages on Linux and Windows x86_64. Windows installations from releases before v0.38.0-beta use a separate native package. See [migration and setup](installation.md#windows-setup-and-updates).
 
 ```bash
 harnex init --goal-file PROJECT.md
@@ -10,7 +10,7 @@ codex resume
 codex resume --last
 ```
 
-The Linux `codex` entry checks published updates, then launches the unmodified official terminal. Its original renderer connects to a loopback adapter, which relays to the same official executable's app-server. Authentication, history, tools, approvals and sandbox enforcement remain in Codex. No activation prompt or extra work conversation is created by HarnEX.
+The managed `codex` entry checks published updates, then launches the unmodified official terminal. Its original renderer connects to a loopback adapter, which relays to the same official executable's app-server. Authentication, history, tools, approvals and sandbox enforcement remain in Codex. No activation prompt or extra work conversation is created by HarnEX.
 
 ## Updates without rebuilding Codex
 
@@ -57,7 +57,7 @@ harnex config --auto-model auto --routing-profiles models.json
 
 ## Optional outcome-based Auto advice
 
-Live observation and outcome-based selection use the Linux adapter. The Windows native package uses ordinary Auto routing and optional model profiles; it neither records turns through this observer nor applies its advice. The shared CLI can store an adaptive preference on Windows, but that alone does not enable these runtime features.
+Live observation and outcome-based selection require the adapter on Linux or Windows. Older Windows native packages can store the preference but do not record turns through this observer or apply its advice.
 
 Adaptive evidence is separately opt-in per selected HarnEX workspace; existing
 opt-outs and manual model choices are preserved. It makes no extra model call and
@@ -142,4 +142,4 @@ The opt-in paid model-switch smoke requires a preference file selecting two dist
 
 Before connecting, HarnEX checks for the official remote interface and a usable model catalog. If those checks fail it offers native mode or exit. Unexpected protocol failure stops the adapter and directs the user to resume; it never silently resubmits a request. Capability checks do not prove all future APIs, account restrictions or live tool behavior. Linux CI uses real official TUI and app-server processes with a synthetic local model provider, not paid inference.
 
-Confirmed uninstall removes unchanged owned entry points, preferences, packages and removable exact PATH blocks. Shared command directories retain their PATH registration to preserve other commands; from v0.36.3-beta, that entry alone does not trigger reuse/reset on reinstall. Edited or unknown files are preserved for review. Native history, authentication, standalone Codex and project harnesses remain intact. Windows native builds require a separately authorized workflow and are not part of Linux publication; see [release verification](distribution.md).
+Confirmed uninstall removes unchanged owned entry points, preferences, packages and removable exact PATH blocks. Shared command directories retain their PATH registration to preserve other commands; from v0.36.3-beta, that entry alone does not trigger reuse/reset on reinstall. Edited or unknown files are preserved for review. Native history, authentication, standalone Codex and project harnesses remain intact. Windows releases require a separately authorized workflow and are not part of Linux publication; see [release verification](distribution.md).

@@ -189,6 +189,18 @@ class PolicyTests(unittest.TestCase):
         self.policy.response({'error': {'message': 'approval rejected'}}, 'turn/start', {})
         self.assertFalse(self.policy.refresh_needed)
 
+    def test_provider_usage_error_does_not_claim_a_model_selection_failed(self):
+        """Keep the provider's diagnostic intact without invalidating the catalog."""
+        for method, detail in [('account/rateLimits/read', 'usage is unavailable for model provider `probe`'),
+                               ('config/read', 'Invalid model configuration'),
+                               ('turn/start', 'Usage is unavailable for model provider X')]:
+            original = {'id': 1, 'error': {'code': -1, 'message': detail}}
+            self.assertEqual(self.policy.response(copy.deepcopy(original), method, {}), original)
+            self.assertFalse(self.policy.refresh_needed)
+            self.assertFalse(self.policy.notices)
+        self.policy.response({'method': 'error', 'params': {'threadId': 't1', 'error': {'message': 'Unsupported reasoning effort'}}}, None, {})
+        self.assertTrue(self.policy.refresh_needed)
+
     def test_manual_reselection_uses_new_models_reasoning_and_keeps_native_permissions(self):
         self.policy.seed('t1', {'model': 'removed', 'reasoningEffort': 'retired'})
         params = {'threadId': 't1', 'model': 'gpt-5.6-luna', 'config': {'approval_policy': 'on-request'}}
@@ -219,6 +231,56 @@ class PolicyTests(unittest.TestCase):
 
 
 class UpdateTests(unittest.TestCase):
+    def test_windows_release_switch_and_rollback_preserve_every_helper(self):
+        """Use the official Windows layout, including its separate execution server."""
+        with mock.patch.object(official.platform, 'system', return_value='Windows'), mock.patch.object(official.platform, 'machine', return_value='AMD64'):
+            self.assertEqual(official.target(), 'x86_64-pc-windows-msvc')
+        with mock.patch.object(official.platform, 'system', return_value='Windows'), mock.patch.object(official.platform, 'machine', return_value='arm64'):
+            with self.assertRaisesRegex(ValueError, 'platform'):
+                official.target()
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(official, 'target', return_value='x86_64-pc-windows-msvc'):
+            base = Path(tmp)
+            data = base / 'data'
+            data.mkdir()
+            archive = base / 'official.tar.gz'
+            with tarfile.open(archive, 'w:gz') as tar:
+                for name in ('bin/codex.exe', 'bin/codex-exec-server.exe', 'codex-resources/codex-command-runner.exe'):
+                    info = tarfile.TarInfo(name)
+                    info.size = len(name)
+                    tar.addfile(info, io.BytesIO(name.encode()))
+            value = {'name': 'codex-package-x86_64-pc-windows-msvc.tar.gz', 'url': 'https://api.github.com/repos/openai/codex/releases/assets/1',
+                     'digest': 'sha256:' + hashlib.sha256(archive.read_bytes()).hexdigest(), 'size': archive.stat().st_size}
+            selected = {'updateAvailable': True, 'release': {'tag_name': 'rust-v0.180.0', 'assets': [value]}}
+            with mock.patch.object(updates, 'request', side_effect=lambda *a, **kw: io.BytesIO(archive.read_bytes())), \
+                 mock.patch.object(entry, 'compatible') as probe, mock.patch.object(official.subprocess, 'run') as run:
+                run.return_value = SimpleNamespace(stdout='codex-cli 0.180.0\n')
+                binary = official.install(data, selected=selected)
+                self.assertEqual(binary.name, 'codex.exe')
+                self.assertEqual(official.binary(data), binary)
+                with mock.patch.object(official, 'target', return_value='x86_64-unknown-linux-musl'):
+                    with self.assertRaisesRegex(ValueError, 'different platform'):
+                        official.binary(data)
+                self.assertEqual(probe.call_args.args[0].name, 'codex.exe')
+                self.assertIn(binary.with_name('codex-exec-server.exe'), official.removal_files(data))
+                selected['release']['tag_name'] = 'rust-v0.181.0'
+                with self.assertRaisesRegex(ValueError, 'version differs'):
+                    official.install(data, selected=selected)
+                self.assertEqual(official.binary(data), binary)
+                run.return_value = SimpleNamespace(stdout='codex-cli 0.181.0\n')
+                upgraded = official.install(data, selected=selected)
+                self.assertTrue(binary.exists())
+                self.assertEqual(official.binary(data), upgraded)
+                upgraded.with_name('codex-exec-server.exe').write_bytes(b'edited')
+                with self.assertRaisesRegex(ValueError, 'Modified'):
+                    official.removal_files(data)
+
+    def test_windows_native_commands_wait_and_preserve_arguments_without_shell(self):
+        """Preserve spaces and shell metacharacters when forwarding to the official executable."""
+        args = ['C:/Tools with space/codex.exe', 'exec', 'input & Unicode 경로']
+        with mock.patch.object(entry, 'os', SimpleNamespace(name='nt')), mock.patch.object(entry.subprocess, 'call', return_value=13) as call:
+            self.assertEqual(entry._execute(args[0], args, {}), 13)
+        call.assert_called_once_with(args, executable=args[0], env={})
+
     def test_official_package_switches_only_after_verification_and_preserves_older_packages(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -362,7 +424,7 @@ class UpdateTests(unittest.TestCase):
                  mock.patch.object(official, 'binary', return_value=Path('official-codex')), \
                  mock.patch.object(entry, 'update_choices', return_value=False) as updates_check, \
                  mock.patch.object(entry, 'compatible') as compatible, mock.patch.object(relay, 'run') as run, \
-                 mock.patch.object(entry.os, 'execve', side_effect=RuntimeError('native executed')) as execute:
+                 mock.patch.object(entry, '_execute', side_effect=RuntimeError('native executed')) as execute:
                 with self.assertRaisesRegex(RuntimeError, 'native executed'):
                     entry.main(args)
                 self.assertEqual(execute.call_args.args[1], ['official-codex', *args])
@@ -534,12 +596,13 @@ for line in sys.stdin:
                 expected = [mock.call(process.pid, signals.SIGTERM), mock.call(process.pid, signals.SIGKILL)]
                 self.assertEqual(signal_process.call_args_list, expected)
 
-    async def test_windows_cleanup_uses_process_methods_without_posix_signals(self):
+    async def test_windows_cleanup_closes_private_job_even_after_leader_exit(self):
+        """Close the whole owned job when the app server ends before the client."""
         adapter = relay.Relay('codex', {})
-        process = SimpleNamespace(pid=1234, returncode=None,
+        job = mock.Mock()
+        process = SimpleNamespace(pid=1234, returncode=0,
             stdout=SimpleNamespace(readline=mock.AsyncMock(return_value=b'')),
-            wait=mock.AsyncMock(side_effect=[asyncio.TimeoutError(), 0]),
-            terminate=mock.Mock(), kill=mock.Mock(side_effect=ProcessLookupError()))
+            wait=mock.AsyncMock(return_value=0))
 
         class Socket:
             request = SimpleNamespace(path='/', headers={'Authorization': 'Bearer ' + adapter.token})
@@ -550,13 +613,12 @@ for line in sys.stdin:
                 raise StopAsyncIteration
 
         socket = Socket()
-        with mock.patch.object(relay.asyncio, 'create_subprocess_exec', return_value=process), \
+        with mock.patch('harness_cli.windows_job.spawn', return_value=(process, job)), \
              mock.patch.object(relay, 'os', SimpleNamespace(name='nt')), \
              mock.patch.object(relay, 'signal', SimpleNamespace()):
             await adapter.connect(socket)
-        process.terminate.assert_called_once_with()
-        process.kill.assert_called_once_with()
-        self.assertEqual(process.wait.await_count, 2)
+        job.close.assert_called_once_with()
+        process.wait.assert_awaited_once_with()
         self.assertIsNone(adapter.error)
         self.assertFalse(adapter.connection_lock.locked())
         socket.close.assert_awaited_once_with()

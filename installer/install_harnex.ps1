@@ -8,11 +8,13 @@ param(
     [ValidateSet('compatible', 'check', 'off')][string]$AutoUpdate = 'compatible',
     [ValidateSet('ask', 'reuse', 'reset')][string]$Existing = 'ask',
     [switch]$NoModifyPath,
+    [switch]$NoCodexIntegration,
     [switch]$Help
 )
 $ErrorActionPreference = 'Stop'
 if ($Help) {
-    Write-Output 'HarnEX 0.37.0-beta Windows installer. Options: -CondaExe PATH, -CondaHome PATH, -DataDir PATH, -BinDir PATH, -AutoUpdate compatible|check|off, -Existing ask|reuse|reset, -NoModifyPath.'
+    Write-Output 'HarnEX 0.38.0-beta Windows installer. Options: -CondaExe PATH, -CondaHome PATH, -DataDir PATH, -BinDir PATH, -AutoUpdate compatible|check|off, -Existing ask|reuse|reset, -NoModifyPath, -NoCodexIntegration.'
+    Write-Output 'Default setup downloads official Codex CLI separately. Either -NoModifyPath or -NoCodexIntegration skips Codex setup.'
     return
 }
 if ($env:OS -ne 'Windows_NT' -or -not [Environment]::Is64BitProcess -or $env:PROCESSOR_ARCHITECTURE -ne 'AMD64') {
@@ -41,7 +43,7 @@ foreach ($directory in @($selectedData, $selectedBin, "$selectedData-runtime", $
         $current = Split-Path -Parent $current
     }
 }
-$version = '0.37.0-beta'
+$version = '0.38.0-beta'
 $name = "harness-codex-$version-windows.zip"
 $release = "https://github.com/sholee-pt/HarnEX/releases/download/v$version"
 $temporary = Join-Path ([IO.Path]::GetTempPath()) ('harness-codex-install-' + [guid]::NewGuid().ToString('N'))
@@ -93,7 +95,7 @@ try {
     } finally { $archive.Dispose() }
     [IO.Compression.ZipFile]::ExtractToDirectory($archivePath, $temporary)
     $source = Join-Path $temporary "harness-codex-$version"
-    $options = @{ SourceRoot = $source; AutoUpdate = $AutoUpdate; Existing = $Existing; NoModifyPath = $NoModifyPath }
+    $options = @{ SourceRoot = $source; AutoUpdate = $AutoUpdate; Existing = $Existing; NoModifyPath = $NoModifyPath; NoCodexIntegration = $NoCodexIntegration }
     foreach ($key in @('CondaExe', 'CondaHome', 'DataDir', 'BinDir')) {
         if ($PSBoundParameters.ContainsKey($key)) { $options[$key] = $PSBoundParameters[$key] }
     }

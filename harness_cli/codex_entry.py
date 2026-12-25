@@ -27,7 +27,7 @@ def interactive(args):
         if option is None and first:
             if value in {'exec', 'e', 'review', 'login', 'logout', 'mcp', 'mcp-server', 'app-server', 'completion',
                          'sandbox', 'debug', 'apply', 'cloud', 'features', 'update', 'agents', 'queue', 'archive',
-                         'delete', 'unarchive', 'exec-server', 'help'}:
+                         'delete', 'unarchive', 'exec-server', 'remote-control', 'help'}:
                 return False
             first = False
     return True
@@ -144,6 +144,13 @@ def compatible(binary, args, *, progress=None):
         server.close()
 
 
+def _execute(binary, argv, env):
+    """Wait for the native process on Windows so pipes, exit codes and quoting survive."""
+    if os.name == 'nt':
+        return subprocess.call(argv, executable=binary, env=env)
+    os.execve(binary, argv, env)
+
+
 def main(args):
     from .main import default_data_root
     from . import codex_integration
@@ -162,7 +169,7 @@ def main(args):
         # Load new Python source only between conversations, once per launch.
         state = dist.installed_status(root)
         env = {**os.environ, 'HARNESS_NO_UPDATE_CHECK': '1'}
-        os.execve(state['python'], [state['python'], '-B', str(root / 'launcher.py'), '_codex', *args], env)
+        return _execute(state['python'], [state['python'], '-B', str(root / 'launcher.py'), '_codex', *args], env)
     binary = official_codex.binary(root)
     env = codex_environment()
     if interactive(args):
@@ -171,18 +178,18 @@ def main(args):
         location = Path(working_directory(args)).resolve()
         prepare_existing(location, [str(binary)])
     if not interactive(args):
-        os.execve(str(binary), [str(binary), *args], env)
+        return _execute(str(binary), [str(binary), *args], env)
     if os.environ.get('HARNESS_CODEX_NATIVE') == '1':
         native_guidance(project=working_directory(args))
-        os.execve(str(binary), [str(binary), *args], env)
+        return _execute(str(binary), [str(binary), *args], env)
     if profile_requested(args):
         print('Using native Codex to preserve the selected profile. HarnEX Auto is unavailable for this launch.', file=sys.stderr)
         native_guidance(project=working_directory(args))
-        os.execve(str(binary), [str(binary), *args], env)
+        return _execute(str(binary), [str(binary), *args], env)
     if (official_codex.read(root) or {}).get('mode') == 'native':
         print('Using the selected native Codex mode. Run codex update --auto to check and re-enable the HarnEX adapter.', file=sys.stderr)
         native_guidance(project=working_directory(args))
-        os.execve(str(binary), [str(binary), *args], env)
+        return _execute(str(binary), [str(binary), *args], env)
     # HarnEX owns this package's update transaction; avoid a second native prompt.
     args = ['-c', 'check_for_update_on_startup=false', *args]
     try:
@@ -194,7 +201,7 @@ def main(args):
         native_guidance(progress=progress, project=working_directory(args))
         if choose(progress, 'Continue with official Codex?', ['Use native Codex', 'Exit']) == 1:
             return 1
-        os.execve(str(binary), [str(binary), *args], env)
+        return _execute(str(binary), [str(binary), *args], env)
     settings = dist._read_json(root / 'codex-relay.json')
     profiles = None
     if settings.get('profiles'):

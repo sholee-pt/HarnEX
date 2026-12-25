@@ -12,9 +12,10 @@ import unittest
 from unittest import mock
 import zipfile
 
-from harness_cli import codex_integration, distribution as dist, native_ui, release_updates as updates
+from harness_cli import auto_relay, codex_integration, distribution as dist, main, native_ui, official_codex, release_updates as updates
 from test_cli_distribution import files, source
 from test_native_ui import archive as native_archive, fixture as native_fixture
+from test_windows_path import Registry
 
 
 def release_fixture(version, platforms=('linux', 'windows')):
@@ -23,13 +24,32 @@ def release_fixture(version, platforms=('linux', 'windows')):
     if 'linux' in platforms:
         names += [f'harness-codex-{version}-linux.tar.gz', installer + '.sh']
     if 'windows' in platforms:
-        names += [f'harness-codex-{version}-windows.zip', installer + '.ps1', f'harness-codex-ui-{version}-windows-x86_64.tar.gz']
+        names += [f'harness-codex-{version}-windows.zip', installer + '.ps1']
+        if dist._version(version) < dist._version('0.38.0-beta'):
+            names.append(f'harness-codex-ui-{version}-windows-x86_64.tar.gz')
     return {'tag_name': 'v' + version, 'assets': [
         {'name': name, 'url': 'https://api.github.com/repos/sholee-pt/HarnEX/releases/assets/' + str(index + 1),
          'digest': 'sha256:' + 'a' * 64, 'size': 1, 'state': 'uploaded'} for index, name in enumerate(names)]}
 
 
 class PlatformSelectionTests(unittest.TestCase):
+    def test_official_windows_releases_require_the_zip_and_installer_but_no_native_archive(self):
+        """A Linux-only release or incomplete Windows supplement cannot supersede a usable Windows version."""
+        legacy = release_fixture('0.36.4-beta')
+        old_incomplete = release_fixture('0.37.0-beta')
+        old_incomplete['assets'].pop()
+        current = release_fixture('0.38.0-beta')
+        source_asset, native = updates.platform_assets(current, 'windows-x86_64')
+        self.assertEqual(source_asset['name'], 'harness-codex-0.38.0-beta-windows.zip')
+        self.assertIsNone(native)
+        with self.assertRaisesRegex(ValueError, 'harness-codex-ui'):
+            updates.platform_assets(old_incomplete, 'windows-x86_64')
+        for missing in ('windows.zip', '.ps1', 'SHA256SUMS', 'build.json'):
+            broken = release_fixture('0.38.1-beta')
+            broken['assets'] = [item for item in broken['assets'] if not item['name'].endswith(missing)]
+            with self.subTest(missing=missing), mock.patch.object(updates, 'metadata', return_value=[legacy, old_incomplete, broken, current]):
+                self.assertEqual(updates.latest_harness(target='windows-x86_64'), current)
+
     def test_discovery_searches_all_pages_before_selecting_a_platform_version(self):
         first = [release_fixture(f'0.37.{number}-beta', ('linux',)) for number in range(100)]
         second = [release_fixture('0.36.3-beta', ('windows',)), release_fixture('1.0.0', ('linux',))]
@@ -180,6 +200,68 @@ class ReleaseActivationTests(unittest.TestCase):
                     updates.update(self.data, selected=selected)
                 download.assert_not_called()
                 self.assertEqual(dist.installed_status(self.data), self.before)
+
+    def official_release(self):
+        """Prepare a Windows ZIP with no matching versioned Codex archive."""
+        new = source(self.root / 'official', '0.38.0-beta', 'c' * 40)
+        self.release = release_fixture('0.38.0-beta')
+        path = self.root / 'official.zip'
+        with zipfile.ZipFile(path, 'w') as bundle:
+            for file in new.rglob('*'):
+                if file.is_file():
+                    bundle.write(file, 'harness-codex-0.38.0-beta/' + file.relative_to(new).as_posix())
+        self.payload('harness-codex-0.38.0-beta-windows.zip', path.read_bytes())
+        return {'updateAvailable': True, 'availableVersion': '0.38.0-beta', 'release': self.release}
+
+    def test_update_to_official_windows_downloads_only_the_source_and_keeps_integration_for_migration(self):
+        """The release updater verifies the ZIP even when no versioned Windows Codex archive exists."""
+        selected = self.official_release()
+        expected, _ = updates.platform_assets(self.release, 'windows-x86_64')
+        old_bytes = files(Path(self.before['sourceRoot']))
+        with mock.patch.object(updates, 'target_platform', return_value='windows-x86_64'), \
+                mock.patch.object(updates, 'request', side_effect=self.request) as request, \
+                mock.patch.object(native_ui, 'ensure') as ensure, \
+                mock.patch.object(codex_integration, 'read', return_value={'schema': 1}) as integration:
+            result = updates.update(self.data, selected=selected)
+        self.assertTrue(result['updated'])
+        self.assertEqual(result['installation']['version'], '0.38.0-beta')
+        self.assertEqual([call.args[0] for call in request.call_args_list], [expected['url']])
+        self.assertEqual(integration.call_count, 2)
+        self.assertEqual(files(Path(self.before['sourceRoot'])), old_bytes)
+        ensure.assert_not_called()
+
+    def test_modern_updater_migrates_legacy_receipt_once_without_requiring_old_executable(self):
+        """The command migrates verified old routing settings even if the retired UI is absent."""
+        selected = self.official_release()
+        directory = self.data / 'native-ui/v0.36.0-beta/windows-x86_64/bin'
+        sidecar = directory.parent.with_suffix('.routing.json')
+        sidecar.parent.mkdir(parents=True)
+        profile = str(self.root / 'user profiles.json')
+        sidecar.write_text(json.dumps({'profiles': profile}))
+        sidecar_record = {sidecar.relative_to(self.data).as_posix(): hashlib.sha256(sidecar.read_bytes()).hexdigest()}
+        receipt = {'schema': 1, 'owner': 'harness-codex-native', 'version': self.before['version'], 'mode': 'auto',
+                   'directory': str(directory), 'original': None, 'files': sidecar_record}
+        (self.data / codex_integration.RECEIPT).write_text(json.dumps(receipt))
+        registry = Registry((str(directory) + ';user-tools', 2))
+        install = codex_integration.install
+        with mock.patch.object(updates, 'target_platform', return_value='windows-x86_64'), \
+                mock.patch.object(updates, 'check', side_effect=[selected, {'updateAvailable': False, 'status': 'up-to-date'}]), \
+                mock.patch.object(updates, 'request', side_effect=self.request), mock.patch.object(native_ui, 'ensure') as legacy, \
+                mock.patch.object(official_codex, 'read', return_value=None), mock.patch.object(official_codex, 'install') as official, \
+                mock.patch.object(auto_relay, 'dependency'), mock.patch('harness_cli.windows_path._broadcast'), \
+                mock.patch.object(codex_integration, 'install', side_effect=lambda *args: install(*args, registry=registry)) as migrate, \
+                mock.patch.object(main, '_environment'), mock.patch.object(sys, 'stdout', io.StringIO()):
+            for _ in range(2):
+                self.assertEqual(main.main(['update', '--data-dir', str(self.data)]), 0)
+        legacy.assert_not_called()
+        official.assert_called_once()
+        migrate.assert_called_once()
+        self.assertEqual(registry.value, (str(self.data / 'codex-bin') + ';user-tools', 2))
+        current = codex_integration.read(self.data)
+        self.assertEqual((current['schema'], current['mode']), (2, 'auto'))
+        self.assertEqual(json.loads((self.data / 'codex-relay.json').read_text())['profiles'], profile)
+        self.assertTrue(sidecar_record.items() <= current['files'].items())
+        self.assertFalse(directory.exists())
 
     def test_windows_native_failure_does_not_activate_new_tool_source(self):
         with mock.patch.object(updates, 'target_platform', return_value='windows-x86_64'), \

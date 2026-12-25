@@ -43,6 +43,36 @@ class CodexIntegrationTests(unittest.TestCase):
     def install(self, **kw):
         return integration.install(self.data, self.src, archive=self.archive, registry=self.registry, **kw)
 
+    @unittest.skipUnless(os.name == 'nt', 'Windows launcher and executable lookup')
+    def test_managed_cmd_is_never_passed_to_a_project_subprocess(self):
+        """Use the selected official binary internally and preserve explicit external choices."""
+        from harness_cli import auto_relay, official_codex, project
+        binary = self.root / 'bin/codex.exe'
+        with mock.patch.object(auto_relay, 'dependency'), mock.patch.object(official_codex, 'read', return_value={'version': '0.180.0'}), \
+                mock.patch.object(official_codex, 'binary', return_value=binary), mock.patch.dict(os.environ, {'HARNESS_TOOL_HOME': str(self.data)}):
+            result = integration.install(self.data, self.src, registry=self.registry)
+            entry = Path(result['directory']) / 'codex.cmd'
+            self.assertIn('_codex %*', entry.read_text(encoding='utf-8'))
+            self.assertEqual(project._codex_command('codex'), [str(binary)])
+            self.assertEqual(project._codex_command(str(self.original)), [str(self.original)])
+            with self.assertRaisesRegex(ValueError, 'batch wrappers'):
+                project._codex_command(str(entry))
+            entry.write_bytes(b'changed')
+            with self.assertRaisesRegex(ValueError, 'Modified'):
+                project._codex_command('codex')
+
+    def test_unknown_executable_cannot_shadow_managed_codex(self):
+        """Refuse a preexisting command even if its extension differs from our wrapper."""
+        from harness_cli import auto_relay, official_codex
+        foreign = self.data / 'codex-bin/codex.exe'
+        foreign.parent.mkdir()
+        foreign.write_bytes(b'user-owned')
+        with mock.patch.object(auto_relay, 'dependency'), mock.patch.object(official_codex, 'read', return_value={'version': '0.180.0'}), \
+                mock.patch.object(official_codex, 'binary', return_value=foreign), self.assertRaisesRegex(ValueError, 'Unowned Codex entry'):
+            integration.install(self.data, self.src, registry=self.registry)
+        self.assertFalse(self.registry.writes)
+        self.assertEqual(foreign.read_bytes(), b'user-owned')
+
     def test_direct_binary_registration_reuses_without_writes_or_environment_mutation(self):
         environment = dict(os.environ)
         result = self.install(mode='auto')

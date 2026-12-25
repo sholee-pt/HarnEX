@@ -20,16 +20,16 @@ class WindowsBootstrapTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.base = Path(temp.name)
         self.marker = self.base / 'executed.txt'
-        self.archive = self.base / 'harness-codex-0.37.0-beta-windows.zip'
+        self.archive = self.base / 'harness-codex-0.38.0-beta-windows.zip'
         self.sums = self.base / 'SHA256SUMS'
 
     def build(self, extra=()):
         self.marker.unlink(missing_ok=True)
         with zipfile.ZipFile(self.archive, 'w') as archive:
-            archive.writestr('harness-codex-0.37.0-beta/harness.py', '# fixture')
-            archive.writestr('harness-codex-0.37.0-beta/install.ps1',
-                             "param($SourceRoot, $AutoUpdate, $NoModifyPath, $BinDir)\n"
-                             "[IO.File]::WriteAllText($env:TEST_MARKER, $BinDir + '|' + $AutoUpdate + '|' + $NoModifyPath)\n")
+            archive.writestr('harness-codex-0.38.0-beta/harness.py', '# fixture')
+            archive.writestr('harness-codex-0.38.0-beta/install.ps1',
+                             "param($SourceRoot, $AutoUpdate, $NoModifyPath, $BinDir, $NoCodexIntegration)\n"
+                             "[IO.File]::WriteAllText($env:TEST_MARKER, $BinDir + '|' + $AutoUpdate + '|' + $NoModifyPath + '|' + $NoCodexIntegration)\n")
             for name, data in extra:
                 if isinstance(name, str):
                     entry = zipfile.ZipInfo()
@@ -44,7 +44,7 @@ class WindowsBootstrapTests(unittest.TestCase):
 $ErrorActionPreference = 'Stop'
 function Invoke-WebRequest {
     param($Uri, $OutFile, [switch]$UseBasicParsing, $TimeoutSec)
-    if ($Uri -notlike 'https://github.com/sholee-pt/HarnEX/releases/download/v0.37.0-beta/*') { throw 'Unexpected network request' }
+    if ($Uri -notlike 'https://github.com/sholee-pt/HarnEX/releases/download/v0.38.0-beta/*') { throw 'Unexpected network request' }
     Copy-Item -LiteralPath (Join-Path $env:TEST_ASSETS ([Uri]$Uri).Segments[-1]) -Destination $OutFile
 }
 try {
@@ -63,7 +63,10 @@ try {
         self.build()
         result = self.run_bootstrap()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(self.marker.read_text(), 'C:\\some bin|off|True')
+        self.assertEqual(self.marker.read_text(), 'C:\\some bin|off|True|False')
+        result = self.run_bootstrap("-BinDir 'C:\\some bin' -NoCodexIntegration")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.marker.read_text(), 'C:\\some bin|compatible|False|True')
 
     def test_invalid_checksum_never_executes_source(self):
         self.build()
@@ -80,9 +83,9 @@ try {
         self.assertFalse(self.marker.exists())
 
     def test_unsafe_entries_are_refused_before_extraction_or_execution(self):
-        for name in ('harness-codex-0.37.0-beta/../outside', 'harness-codex-0.37.0-beta/INSTALL.PS1',
-                     'harness-codex-0.37.0-beta/CON.txt', 'harness-codex-0.37.0-beta/trailing. ',
-                     'harness-codex-0.37.0-beta/name:stream', 'harness-codex-0.37.0-beta/a\\b', '/absolute'):
+        for name in ('harness-codex-0.38.0-beta/../outside', 'harness-codex-0.38.0-beta/INSTALL.PS1',
+                     'harness-codex-0.38.0-beta/CON.txt', 'harness-codex-0.38.0-beta/trailing. ',
+                     'harness-codex-0.38.0-beta/name:stream', 'harness-codex-0.38.0-beta/a\\b', '/absolute'):
             with self.subTest(name=name):
                 self.build([(name, b'unsafe')])
                 result = self.run_bootstrap()
@@ -91,7 +94,7 @@ try {
                 self.assertFalse(self.marker.exists())
 
     def test_symlink_entry_is_refused(self):
-        info = zipfile.ZipInfo('harness-codex-0.37.0-beta/link')
+        info = zipfile.ZipInfo('harness-codex-0.38.0-beta/link')
         info.create_system = 3
         info.external_attr = 0o120777 << 16
         self.build([(info, b'outside')])
@@ -103,7 +106,8 @@ try {
     def test_help_is_offline_without_release_assets(self):
         result = self.run_bootstrap('-Help')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('0.37.0-beta Windows installer', result.stdout)
+        self.assertIn('0.38.0-beta Windows installer', result.stdout)
+        self.assertIn('-NoCodexIntegration', result.stdout)
         self.assertFalse(self.marker.exists())
 
     def test_git_metadata_paths_are_rejected_before_download(self):
@@ -141,7 +145,7 @@ class WindowsSourceInstallerTests(unittest.TestCase):
                     self.assertEqual(list(base.iterdir()), [])
 
     def test_explicit_conda_home_never_selects_an_external_same_named_environment(self):
-        for state in ('new', 'existing', 'incomplete'):
+        for state in ('new', 'existing', 'incomplete', 'official', 'cli-only'):
             with self.subTest(state=state), tempfile.TemporaryDirectory() as directory:
                 base = Path(directory).resolve()
                 home = base / 'isolated'
@@ -175,16 +179,23 @@ function Invoke-FixtureConda {
         [IO.File]::WriteAllText((Join-Path $prefix 'python.exe'), '')
     }
     if ($args -contains 'git' -and $args[0] -eq 'run') { $global:LASTEXITCODE = 1 }
+    if ($env:TEST_STATE -eq 'official' -and $args -contains '--data-dir') {
+        $directory = Join-Path $env:TEST_BASE 'data\codex-bin'
+        [IO.Directory]::CreateDirectory($directory) | Out-Null
+        [IO.File]::WriteAllText((Join-Path $directory 'codex.cmd'), '@exit /b 0')
+    }
 }
 Set-Alias -Name (Join-Path $env:TEST_BASE 'isolated\Scripts\conda.exe') -Value Invoke-FixtureConda
 $original = $env:CONDA_ENVS_PATH
 try {
-    & ([scriptblock]::Create([IO.File]::ReadAllText($env:TEST_SOURCE))) -SourceRoot (Split-Path -Parent $env:TEST_SOURCE) -CondaHome (Join-Path $env:TEST_BASE 'isolated') -DataDir (Join-Path $env:TEST_BASE 'data') -BinDir (Join-Path $env:TEST_BASE 'bin') -NoModifyPath
+    $options = @{NoModifyPath=($env:TEST_STATE -notin @('official', 'cli-only')); NoCodexIntegration=($env:TEST_STATE -eq 'cli-only')}
+    & ([scriptblock]::Create([IO.File]::ReadAllText($env:TEST_SOURCE))) -SourceRoot (Split-Path -Parent $env:TEST_SOURCE) -CondaHome (Join-Path $env:TEST_BASE 'isolated') -DataDir (Join-Path $env:TEST_BASE 'data') -BinDir (Join-Path $env:TEST_BASE 'bin') @options
+    if ($env:TEST_STATE -eq 'official' -and ($env:Path -split ';')[0] -ine (Join-Path $env:TEST_BASE 'data\codex-bin')) { exit 89 }
 } catch { Write-Output $_.Exception.Message; exit 1 }
 if ($env:CONDA_ENVS_PATH -cne $original) { exit 88 }
 '''
                 result = subprocess.run([POWERSHELL, '-NoProfile', '-NonInteractive', '-Command', code],
-                                        env={**os.environ, 'TEST_BASE': str(base), 'TEST_SOURCE': str(ROOT / 'installer/install.ps1'),
+                                        env={**os.environ, 'TEST_BASE': str(base), 'TEST_STATE': state, 'TEST_SOURCE': str(ROOT / 'installer/install.ps1'),
                                              'TEMP': str(base), 'TMP': str(base)}, capture_output=True, text=True, timeout=30)
                 calls_path = base / 'calls.jsonl'
                 self.assertTrue(calls_path.is_file(), result.stdout + result.stderr)
@@ -198,7 +209,13 @@ if ($env:CONDA_ENVS_PATH -cne $original) { exit 88 }
                 else:
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                     operations = [call[0] for call in calls[1:]]
-                    self.assertEqual(operations, ['create', 'run'] if state == 'new' else ['run', 'install', 'run'])
+                    if state == 'official':
+                        self.assertEqual(operations, ['create', 'run', 'run'])
+                        self.assertIn('dependency(install=True)', ' '.join(calls[-2]))
+                        self.assertIn('--data-dir', calls[-1])
+                    else:
+                        self.assertEqual(operations, ['run', 'install', 'run'] if state == 'existing' else ['create', 'run'])
+                    self.assertEqual('--no-codex-integration' in calls[-1], state == 'cli-only')
                     for call in calls[1:]:
                         self.assertNotIn('--name', call)
                         self.assertNotIn('-n', call)
@@ -267,6 +284,23 @@ exit $result
                     self.assertEqual(result.stdout.count('harness: legacy fixture failure'), 1)
                     self.assertIn('dependency failure detail', result.stdout)
                     self.assertIn('dependency failure detail', log)
+                    if failure == 'run':
+                        runtime = base / 'data-runtime'
+                        sentinel = runtime / 'keep.txt'
+                        sentinel.write_text('unclaimed')
+                        env['TEST_FAIL'] = ''
+                        retry = subprocess.run([POWERSHELL, '-NoProfile', '-NonInteractive', '-Command', code],
+                                               env=env, capture_output=True, text=True, timeout=30)
+                        self.assertEqual(retry.returncode, 0, retry.stdout + retry.stderr)
+                        self.assertIn('Preserved incomplete HarnEX runtime', retry.stdout)
+                        self.assertEqual(sentinel.read_text(), 'unclaimed')
+                        self.assertEqual(len(list(base.glob('data-runtime.retry.*/envs/harness/python.exe'))), 1)
+                        (runtime / '.harness-runtime-owner').write_text('another installation')
+                        conflict = subprocess.run([POWERSHELL, '-NoProfile', '-NonInteractive', '-Command', code],
+                                                  env=env, capture_output=True, text=True, timeout=30)
+                        self.assertNotEqual(conflict.returncode, 0)
+                        self.assertIn('Existing runtime directory preserved', conflict.stdout)
+                        self.assertEqual(len(list(base.glob('data-runtime.retry.*'))), 1)
                 else:
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                     self.assertRegex(result.stdout, r'\[3/3\].*: done \(\d+s\)')

@@ -71,6 +71,22 @@ class WorkspaceContextTests(unittest.TestCase):
             self.assertEqual(context.probe([], self.root), 'unknown')
             run.assert_not_called()
 
+    def test_invalid_host_record_does_not_block_launch_or_get_replaced(self):
+        """Preserve malformed host records even when the context checksum matches."""
+        path = self.root / context.PATH
+        path.parent.mkdir()
+        for status, timestamp in (([], 1), ('unknown', 10**500), ('available', float('nan'))):
+            with self.subTest(status=status, timestamp=timestamp):
+                record = {'status': status, 'time': timestamp, 'fingerprint': 'old'}
+                value = {'owner': context.OWNER, 'roots': [str(self.root)], 'hosts': {'a': record}}
+                path.write_text(json.dumps({**value, 'sha256': context._digest(value)}))
+                before = path.read_bytes()
+                with self.assertRaisesRegex(ValueError, 'Invalid host context'):
+                    context.read(self.root)
+                with mock.patch.object(context, 'probe', side_effect=AssertionError('unexpected probe')):
+                    context.prepare_existing(self.root, ['codex'], selected=True)
+                self.assertEqual(path.read_bytes(), before)
+
     def test_unowned_context_is_not_replaced(self):
         path = self.root / context.PATH
         path.parent.mkdir()

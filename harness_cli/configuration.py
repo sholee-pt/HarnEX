@@ -56,9 +56,14 @@ class Server:
         self.last_message = ''
         self.waiting = set()
         self.stderr = bytearray()
-        options = {'creationflags': subprocess.CREATE_NO_WINDOW} if os.name == 'nt' else {'start_new_session': True}
-        self.process = subprocess.Popen([*command, 'app-server', '--listen', 'stdio://'], cwd=root,
-            env=codex_environment(), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **options)
+        args = [*command, 'app-server', '--listen', 'stdio://']
+        options = dict(cwd=root, env=codex_environment(), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.job = None
+        if os.name == 'nt':
+            from .windows_job import popen
+            self.process, self.job = popen(args, **options)
+        else:
+            self.process = subprocess.Popen(args, start_new_session=True, **options)
         self.readers = [threading.Thread(target=self._read, daemon=True), threading.Thread(target=self._errors, daemon=True)]
         for thread in self.readers:
             thread.start()
@@ -311,6 +316,7 @@ class Server:
             raise ValueError(f'Codex requested {clean(method)}, which needs its native UI. Retry with --interactive; nothing was auto-approved.')
 
     def close(self):
+        """Allow a graceful shutdown, then reap descendants holding inherited pipes."""
         self.stop.set()
         try:
             self.process.stdin.close()
@@ -319,9 +325,10 @@ class Server:
         try:
             self.process.wait(timeout=3)
         except subprocess.TimeoutExpired:
-            if os.name == 'nt':
-                subprocess.run([str(Path(os.environ['SystemRoot']) / 'System32/taskkill.exe'), '/PID', str(self.process.pid), '/T', '/F'],
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10, creationflags=subprocess.CREATE_NO_WINDOW)
+            pass
+        finally:
+            if self.job is not None:
+                self.job.close()
         if os.name == 'posix':
             try:
                 os.killpg(self.process.pid, signal.SIGTERM)

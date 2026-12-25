@@ -110,8 +110,29 @@ def _configuration_file(root: Path, relative: str, remaining: int) -> tuple[byte
     return data, stat.S_IMODE(after.st_mode)
 
 
+def _check_configuration_pointer(root: Path, manifest: dict[str, Any], entries: list[dict[str, Any]]) -> None:
+    """Check activation ownership without fingerprinting surrounding user instructions."""
+    workspace = manifest.get("workspace")
+    mode = workspace.get("instructionMode") if isinstance(workspace, dict) else None
+    filename = manifest.get("instructionFile")
+    markers = harness_state.marked_instructions(root)
+    pointers = [entry for entry in entries if entry.get("kind") == "managed-block"]
+    if mode == "explicit-skill" and filename is None and not markers and not pointers:
+        return
+    if (mode != "managed-pointer" or not isinstance(filename, str) or markers != [filename]
+            or len(pointers) != 1 or pointers[0]["path"] != filename
+            or filename != harness_state.active_instruction_relative(root, max_bytes=PAIRED_OVERLAY_MAX_BYTES)):
+        raise types.EvaluationError("configuration instruction ownership is unavailable")
+    data, _ = _configuration_file(root, filename, PAIRED_OVERLAY_MAX_BYTES)
+    block = harness_state.extract_managed_block(data.decode("utf-8")).encode("utf-8")
+    if not harness_state.owned_content_matches(block, "managed-block", pointers[0].get("sha256")):
+        raise types.EvaluationError("configuration pointer differs from its ownership receipt")
+
+
 def _configuration_content(root: Path, manifest: dict[str, Any] | None) -> tuple[list[dict[str, Any]], bytes | None]:
-    """Bind owned agent files and complete managed skill resources, not manifest metadata."""
+    """Bind owned agents and skill resources only when project activation is consistent."""
+    if harness_state.transaction_status(root) is not None:
+        raise types.EvaluationError("configuration transaction is unresolved")
     if manifest is None:
         _, present = harness_state.resolve_lexical_regular_inside(root, ".agents/skills/project-harness/SKILL.md", label="project harness")
         if present or harness_state.unowned_artifact_errors(root):
@@ -136,10 +157,13 @@ def _configuration_content(root: Path, manifest: dict[str, Any] | None) -> tuple
                 if Path(relative).name != "SKILL.md" or relative.startswith(".agents/skills/harness/"):
                     raise types.EvaluationError("configuration skill path is invalid")
                 skill_roots.add(str(Path(relative).parent).replace("\\", "/") + "/")
+    if ".agents/skills/project-harness/SKILL.md" not in required:
+        raise types.EvaluationError("configuration project router is unavailable")
     paths = [entry.get("path") if isinstance(entry, dict) else None for entry in entries]
     if any(not isinstance(relative, str) for relative in paths):
         raise types.EvaluationError("configuration managed paths are unavailable")
     harness_state.validate_file_namespace(paths, label="configuration managed files")
+    _check_configuration_pointer(root, manifest, entries)
     selected = [entry for entry in entries if entry["path"] in required
                 or any(entry["path"].startswith(prefix) for prefix in skill_roots)]
     if not required.issubset({entry["path"] for entry in selected}):

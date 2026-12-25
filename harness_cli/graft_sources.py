@@ -44,14 +44,18 @@ def collect(root, sources):
     """Bound reads; never follow nested links, special files or broad unselected roots."""
     files, total, visited, seen = {}, 0, 0, set()
     for name, location in valid_sources(sources).items():
-        source = select(root, location)
+        # Registration resolves the user's selected alias once. A later redirect
+        # of that stored location must not expand what this query can read.
+        source = select(root, checked_path(location))
+        if source != Path(location):
+            raise ValueError('The registered external source changed location; select it again.')
         pending = [source]
         while pending:
             path = pending.pop()
             visited += 1
             if visited > 10000:
                 raise ValueError('External source scan exceeds 10000 entries; select a narrower directory.')
-            if path != source and (path.name.startswith('.') or path.name in SKIP):
+            if path != source and (path.name.startswith('.') or path.name.casefold() in SKIP):
                 continue
             if is_link(path):
                 raise ValueError('External source contains a nested link; select its intended target explicitly: ' + str(path))

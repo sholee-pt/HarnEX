@@ -40,7 +40,7 @@ def read(data_root):
             raise ValueError('Invalid native routing settings fingerprint')
         relative = native_package.relative(relative)
         path = dist._storage_path(root / relative)
-        current = value['schema'] == 2 and relative in {'codex-bin/codex', 'codex-relay.json'}
+        current = value['schema'] == 2 and relative in {'codex-bin/codex', 'codex-bin/codex.cmd', 'codex-relay.json'}
         if not current and (path.parent.parent != root / 'native-ui' or not path.parent.name.startswith('v')
                 or path.name not in {platform + '.routing.json' for platform in native_package.TARGETS}):
             raise ValueError('Unrecognized native routing sidecar in receipt')
@@ -50,6 +50,8 @@ def read(data_root):
     if value['schema'] == 2:
         if not {'codex-bin/codex', 'codex-relay.json'} <= value['files'].keys():
             raise ValueError('Incomplete official Codex entry ownership')
+        if os.name == 'nt' and 'codex-bin/codex.cmd' not in value['files']:
+            raise ValueError('Missing Windows Codex launcher ownership')
     elif sidecar.relative_to(root).as_posix() not in value['files']:
         raise ValueError('Active native routing settings are not owned')
     return value
@@ -89,8 +91,10 @@ def install(data_root, source_root, *, archive=None, mode=None, profiles=None, h
     selected_mode = mode or (previous['mode'] if previous else 'manual')
     if selected_mode not in {'manual', 'auto'}:
         raise ValueError('Auto model preference must be manual or auto')
-    if sys.platform == 'linux' and archive is None and registry is None:
-        return _official_install(root, state, previous, selected_mode, profiles, home)
+    if archive is None and sys.platform in {'linux', 'win32'}:
+        return _official_install(root, state, previous, selected_mode, profiles, home, registry=registry)
+    if previous and previous['schema'] == 2:
+        raise ValueError('Cannot replace an official Codex integration with a legacy native archive')
     binary = native_ui.ensure(root, version(source_root), archive=archive)
     directory = binary.parent
     package_receipt = native_package.verify(directory.parent, version(source_root), directory.parent.name)
@@ -164,10 +168,13 @@ def status(data_root, *, verify_package=True):
         if value['schema'] == 2:
             from . import official_codex
             official = official_codex.read(data_root)
+            if official is None:
+                raise ValueError('Official Codex installation record is missing')
             if verify_package:
                 official_codex.binary(data_root)
             resolved = shutil.which('codex')
-            return {'state': 'configured' if resolved and Path(resolved).resolve().parent == directory else 'shell-refresh-or-path-review-required',
+            entry = directory / ('codex.cmd' if os.name == 'nt' else 'codex')
+            return {'state': 'configured' if resolved and Path(resolved).resolve() == entry else 'shell-refresh-or-path-review-required',
                     'version': dist.installed_status(data_root)['version'], 'codexVersion': official['version'],
                     'mode': official.get('mode', value['mode']), 'directory': str(directory), 'resolvedCodex': resolved,
                     'runtimeDiscovery': 'not-tested', 'distribution': 'official-prebuilt'}
@@ -202,7 +209,8 @@ def removal_files(data_root):
     return files
 
 
-def _official_install(root, state, previous, mode, profiles, home):
+def _official_install(root, state, previous, mode, profiles, home, *, registry=None):
+    """Register the official adapter and retain the previous integration for safe migration."""
     from . import official_codex, auto_relay
     from .model_routing import choose
     from .routing import read_json
@@ -223,21 +231,34 @@ def _official_install(root, state, previous, mode, profiles, home):
         official_codex.binary(root)
     directory = root / 'codex-bin'
     settings = {'schema': 1, 'mode': mode, 'profiles': str(profiles) if profiles else None}
-    content = {'codex-bin/codex': shell_entry(root, directory, state['python'], ('_codex',)),
-               'codex-relay.json': (json.dumps(record(root / 'codex-relay.json', settings, reverse=True), indent=2, sort_keys=True) + '\n').encode()}
+    content = {'codex-relay.json': (json.dumps(record(root / 'codex-relay.json', settings, reverse=True), indent=2, sort_keys=True) + '\n').encode()}
+    if os.name == 'nt':
+        import shlex
+        from .installation_paths import windows_entry
+        python = state['python']
+        if any(c in python + str(root) for c in '%!\r\n"'):
+            raise ValueError('Windows launcher paths contain unsupported shell characters')
+        content['codex-bin/codex.cmd'] = windows_entry(root, directory, python, codex=True)
+        content['codex-bin/codex'] = ('#!/bin/sh\nexec ' + shlex.quote(python) + ' -B ' + shlex.quote(str(root / 'launcher.py')) + ' _codex "$@"\n').encode()
+    else:
+        content['codex-bin/codex'] = shell_entry(root, directory, state['python'], ('_codex',))
     with dist._lock(root):
         if read(root) != previous:
             raise ValueError('Codex integration changed concurrently; retry')
-        change = integration_path.plan(directory, previous=previous['directory'] if previous else None, home=home,
+        directory = dist._storage_path(directory)
+        change = integration_path.plan(directory, previous=previous['directory'] if previous else None, home=home, registry=registry,
                                        previous_alias=binding(root).path(previous['directory'], reverse=True) if previous else None)
         files = dict(previous['files']) if previous else {}
+        if directory.exists() and any(path.relative_to(root).as_posix() not in files for path in directory.iterdir()):
+            raise ValueError('Unowned Codex entry preserved in ' + str(directory))
         for name in content:
             if (root / name).exists() and name not in files:
                 raise ValueError('Unowned Codex entry preserved: ' + name)
         before = {root / name: ((root / name).read_bytes() if (root / name).exists() else None) for name in content}
         before[root / RECEIPT] = (root / RECEIPT).read_bytes() if previous else None
         written = {}
-        directory.mkdir(exist_ok=True)
+        created = not directory.exists()
+        directory.mkdir(exist_ok=not created)
         try:
             from .shell import _replace_profile
             for name, data in content.items():
@@ -254,7 +275,7 @@ def _official_install(root, state, previous, mode, profiles, home):
             if before[root / RECEIPT] != data:
                 dist._write_json(root / RECEIPT, receipt)
                 written[root / RECEIPT] = data
-            integration_path.apply(change)
+            integration_path.apply(change, registry=registry)
         except BaseException:
             for path, expected in reversed(written.items()):
                 if path.read_bytes() != expected:
@@ -263,9 +284,9 @@ def _official_install(root, state, previous, mode, profiles, home):
                     path.unlink()
                 else:
                     _replace_profile(path, expected, before[path])
-            if not any(directory.iterdir()):
+            if created and not any(directory.iterdir()):
                 directory.rmdir()
             raise
     return {'state': 'installed', 'version': state['version'], 'directory': str(directory), 'mode': (official_codex.read(root) or {}).get('mode', mode),
-            'path': integration_path.describe(change), 'nextStep': 'Apply PATH: source ~/.bashrc',
+            'path': integration_path.describe(change), 'nextStep': 'Open a new terminal.' if os.name == 'nt' else 'Apply PATH: source ~/.bashrc',
             'runtimeDiscovery': 'not-tested', 'distribution': 'official-prebuilt'}

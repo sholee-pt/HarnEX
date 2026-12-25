@@ -103,7 +103,7 @@ def build_parser(source_root: Path) -> argparse.ArgumentParser:
     install.add_argument("--repository", default=distribution.DEFAULT_REPOSITORY, help="HTTPS or SSH transport for sholee-pt/HarnEX.")
     install.add_argument("--auto-update", choices=("compatible", "check", "off"), default="compatible")
     install.add_argument("--no-modify-path", action="store_true", help="Skip user PATH registration (Bash startup on Linux; user registry on Windows).")
-    install.add_argument('--no-codex-integration', action='store_true', help='Install only the HarnEX tool; skip automatic Linux Codex integration.')
+    install.add_argument('--no-codex-integration', action='store_true', help='Install only the HarnEX tool; skip automatic Codex integration.')
     install.add_argument("--existing", choices=("ask", "reuse", "reset"), default="ask",
                          help="When a verified installation exists, choose whether to reuse or reset HarnEX tool settings.")
     install.add_argument("--owned-runtime", type=Path, help=argparse.SUPPRESS)

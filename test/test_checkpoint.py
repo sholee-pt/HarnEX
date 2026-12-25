@@ -26,16 +26,6 @@ class CheckpointTests(unittest.TestCase):
         self.root.mkdir()
         self.store = self.root.parent / 'state'
         self.attempts = {}
-        self.real_cleanup = checkpoint._terminate_process_tree
-        if os.name == 'nt':
-            # These state-transition fixtures do not spawn children. Inject their
-            # cleanup evidence without claiming native Windows tree containment.
-            def fixture_cleanup(process):
-                self.real_cleanup(process)
-                return process.poll() is not None
-            cleanup = mock.patch.object(checkpoint, '_terminate_process_tree', side_effect=fixture_cleanup)
-            cleanup.start()
-            self.addCleanup(cleanup.stop)
         self.plan = {'schemaVersion': 1, 'tasks': [self.task('alpha'), self.task('beta'), self.task('qa', ['alpha', 'beta'])]}
         for name in ('alpha', 'beta', 'qa'):
             (self.root / (name + '.in')).write_text(name)
@@ -240,10 +230,12 @@ class CheckpointTests(unittest.TestCase):
     def test_successful_verifier_needs_confirmed_process_cleanup(self):
         self.call('start', task='alpha')
         (self.root / 'alpha.out').write_text('ok')
-        with mock.patch.object(checkpoint, '_terminate_process_tree', return_value=False) as cleanup:
+        target = 'harness_windows_job.Job.terminate_and_verify' if os.name == 'nt' else 'harness_checkpoint._terminate_process_tree'
+        with mock.patch(target, return_value=False) as cleanup:
             result = self.call('record', task='alpha')
         cleanup.assert_called_once()
-        self.assertEqual(cleanup.call_args.args[0].returncode, 0)
+        if os.name != 'nt':
+            self.assertEqual(cleanup.call_args.args[0].returncode, 0)
         self.assertEqual(result['status'], 'blocked')
         self.assertEqual(result['verification'], 'failed')
         self.assertFalse(self.call('status')['complete'])
@@ -251,19 +243,18 @@ class CheckpointTests(unittest.TestCase):
         self.assertNotIn('alpha', self.call('status')['reusable'])
 
     @unittest.skipUnless(os.name == 'nt', 'native Windows cleanup assurance')
-    def test_windows_real_cleanup_keeps_successful_verification_unverified(self):
+    def test_windows_job_refusal_blocks_verification_without_running_the_check(self):
+        """Keep a checkpoint blocked if Windows refuses to isolate its verifier."""
         self.call('start', task='alpha')
         (self.root / 'alpha.out').write_text('ok')
-        with mock.patch.object(checkpoint, '_terminate_process_tree', side_effect=self.real_cleanup) as cleanup:
+        with mock.patch('harness_windows_job.Job.start', side_effect=PermissionError('job denied')) as start:
             result = self.call('record', task='alpha')
-        cleanup.assert_called_once()
-        self.assertEqual(cleanup.call_args.args[0].returncode, 0)
+        start.assert_called_once()
         self.assertEqual(result['status'], 'blocked')
         self.assertEqual(result['verification'], 'failed')
         self.call('quiesce', task='alpha', observed='idle')
         self.assertNotIn('alpha', self.call('status')['reusable'])
 
-    @unittest.skipIf(os.name == 'nt', 'Linux process-group containment; Windows release is paused')
     def test_successful_verifier_cannot_leave_a_child_writing_later(self):
         child = "import time; from pathlib import Path; time.sleep(.6); Path('escaped').write_text('late')"
         parent = "import subprocess, sys; subprocess.Popen([sys.executable, '-c', " + repr(child) + "])"
@@ -271,7 +262,7 @@ class CheckpointTests(unittest.TestCase):
         self.call('init', run='background', keep_days=1)
         self.call('start', run='background', task='alpha')
         (self.root / 'alpha.out').write_text('ok')
-        self.call('record', run='background', task='alpha')
+        self.assertEqual(self.call('record', run='background', task='alpha')['status'], 'completed')
         time.sleep(.8)
         self.assertFalse((self.root / 'escaped').exists())
 
@@ -292,7 +283,6 @@ class CheckpointTests(unittest.TestCase):
         self.call('resume', run='replacement', previous='first', keep_days=1)
         self.assertTrue(self.call('status', run='replacement')['complete'])
 
-    @unittest.skipIf(os.name == 'nt', 'Linux process-group containment; Windows release is paused')
     def test_timed_out_verifier_cannot_leave_a_child_writing_later(self):
         child = "import time; from pathlib import Path; time.sleep(2); Path('escaped').write_text('late')"
         parent = "import subprocess, sys, time; subprocess.Popen([sys.executable, '-c', " + repr(child) + "]); time.sleep(15)"

@@ -98,6 +98,11 @@ def target_platform():
     raise ValueError('No published HarnEX update supports this operating system and architecture')
 
 
+def requires_windows_native(version):
+    """Older Windows installations used a Codex build tied to each HarnEX release."""
+    return dist._version(version) < dist._version('0.38.0-beta')
+
+
 def platform_assets(release, target):
     if target not in {'linux-x86_64', 'linux-aarch64', 'windows-x86_64'}:
         raise ValueError('Unsupported HarnEX update platform')
@@ -107,12 +112,13 @@ def platform_assets(release, target):
     source = f'harness-codex-{version}-' + ('windows.zip' if windows else 'linux.tar.gz')
     installer = ('install_harnex' if renamed else 'install_harness_codex') + ('.ps1' if windows else '.sh')
     names = [source, installer, 'SHA256SUMS', 'build.json']
-    if windows:
-        names.append(f'harness-codex-ui-{version}-{target}.tar.gz')
+    native = f'harness-codex-ui-{version}-{target}.tar.gz' if windows and requires_windows_native(version) else None
+    if native:
+        names.append(native)
     values = {name: asset(release, name, REPOSITORY) for name in names}
     if any(type(value.get('size')) is not int or value['size'] <= 0 or value.get('state', 'uploaded') != 'uploaded' for value in values.values()):
         raise ValueError('Published release has an incomplete platform asset')
-    return values[source], values.get(names[-1]) if windows else None
+    return values[source], values.get(native)
 
 
 def latest_harness(*, timeout=5, target=None):
@@ -213,8 +219,9 @@ def update(data_root, *, selected=None, timeout=120):
     if selected.get('platform', target) != target:
         raise ValueError('Selected HarnEX update belongs to a different platform; check again')
     value, native = platform_assets(release, target)
-    if native is not None:
-        from . import codex_integration, native_package, native_ui
+    windows = target.startswith('windows-')
+    if windows:
+        from . import codex_integration
         previous_integration = codex_integration.read(root)
     with tempfile.TemporaryDirectory(prefix='harness-release-') as temporary:
         temporary = Path(temporary).resolve()
@@ -222,7 +229,7 @@ def update(data_root, *, selected=None, timeout=120):
         download(value, archive, limit=dist.MAX_TREE_BYTES, timeout=timeout)
         # Reject unsafe members within the isolated temporary extraction tree.
         from .native_package import extract
-        if native is not None:
+        if windows:
             extract_windows(archive, temporary / 'unpacked')
         else:
             extract(archive, temporary / 'unpacked', max_files=dist.MAX_FILES, max_tree=dist.MAX_TREE_BYTES)
@@ -232,6 +239,7 @@ def update(data_root, *, selected=None, timeout=120):
         if declared_version != version or not commit:
             raise ValueError('Published source lacks matching version and commit provenance')
         if native is not None and previous_integration is not None:
+            from . import native_package, native_ui
             package = temporary / native['name']
             download(native, package, limit=native_package.MAX_FILE, timeout=timeout)
             extract(package, temporary / 'native')
@@ -246,7 +254,7 @@ def update(data_root, *, selected=None, timeout=120):
             current = dist.installed_status(root)
             if current != before:
                 raise ValueError('HarnEX installation changed during download; retry')
-            if native is not None and codex_integration.read(root) != previous_integration:
+            if windows and codex_integration.read(root) != previous_integration:
                 raise ValueError('Windows integration changed during download; retry')
             active = {key: item for key, item in before.items() if key not in {'dataRoot', 'sourceRoot', 'releasePath', 'release_root'}}
             active.update(version=version, commit=commit)

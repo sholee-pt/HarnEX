@@ -4,13 +4,12 @@ The ordinary `harnex` commands remain available. When Codex CLI (`codex`) starts
 the HarnEX integration, type a qualified command such as `/harnex/status` in
 the composer. Use `/harnex/` for a small management menu.
 
-Default Linux installation prepares this integration before any project has a
+Default installation on Linux and Windows x86_64 prepares this integration before any project has a
 harness. Apply the installer's PATH change in a new shell, run `codex` from any
 existing working directory, and choose **Project → Init** in `/harnex/`. Tool-only installs
-(`--no-codex-integration` or `--no-modify-path`) skip that connection. Codex still
-handles account login and project trust. These in-conversation controls use the
-Linux adapter. The separately published Windows native package uses terminal
-`harnex` commands for project management; see [installation](installation.md).
+(`--no-codex-integration`, `-NoCodexIntegration` or disabled PATH setup) skip that connection. Codex still
+handles account login and project trust. Windows releases before v0.38.0-beta use terminal
+`harnex` commands for project management. See [installation](installation.md).
 
 ## Guided setup
 
@@ -82,7 +81,7 @@ These commands use the unmodified Codex terminal and the local protocol adapter.
 They are **not built-in slash commands**: `/harness-status` is not supported and
 the native `/` completion menu does not list them. The qualified `/harnex/`
 namespace currently passes native input validation. Future parser or protocol
-changes may require an adapter update; capability probes and the Linux release
+changes may require an adapter update. Capability probes and the Linux release
 gate do not guarantee every future Codex version. Native mode, explicit native
 profiles, and a standalone Codex launch without the adapter use terminal
 `harnex` commands instead.

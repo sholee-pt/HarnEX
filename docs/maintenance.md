@@ -14,7 +14,7 @@ respective menu. JSON, redirected output, dry-run and install-only never prompt;
 Inspect or change them later with the commands below and `harnex routing
 --adaptive status|on|off`. Adaptive Auto is a separate option; it neither selects
 Auto in `/model` nor automatically judges task quality. Its live observation and
-selection path requires the Linux adapter; the Windows native package does not
+selection path requires the official CLI adapter on Linux or Windows. Earlier Windows native packages do not
 apply this advice. See [Auto advice support](routing.md#optional-outcome-based-auto-advice).
 
 `harnex status --project "선택한 프로젝트 경로"`는 저장된 설정과 자동 유지보수의

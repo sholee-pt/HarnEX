@@ -105,6 +105,7 @@ SOURCE_CONTRACT = {"schema": 1, "resources": [
 # Keep the original common set valid for complete v9.2 and v9.3 distributions.
 # Later releases inherit each dependency from its numeric introduction version.
 VERSION_REQUIRED = (
+    (version_key("0.38.0-beta"), frozenset({"harness_cli/windows_job.py", ".agents/skills/harness/scripts/harness_windows_job.py"})),
     (version_key("0.32.0-beta"), frozenset({"harness_cli/management_wizard.py"})),
     (version_key("0.31.0-beta"), frozenset({"harness_cli/management.py", "harness_cli/management_relay.py", "harness_cli/dashboard.py", "harness_cli/project_cleanup.py"})),
     (version_key("0.30.2-beta"), frozenset({"harness_cli/installation_paths.py"})),
@@ -486,7 +487,8 @@ def _launchers(data_root: Path, bin_dir: Path, python: str, command: str = "harn
     if os.name == "nt":
         if any(c in python + str(data_root) for c in '%!\r\n"'):
             raise DistributionError("Windows launcher paths contain unsupported shell characters")
-        result[bin_dir / (command + ".cmd")] = (f'@echo off\r\n"{python}" -B "{data_root / "launcher.py"}" %*\r\n').encode()
+        from .installation_paths import windows_entry
+        result[bin_dir / (command + ".cmd")] = windows_entry(data_root, bin_dir, python)
     else:
         from .installation_paths import shell_entry
         result[bin_dir / command] = shell_entry(data_root, bin_dir, python)

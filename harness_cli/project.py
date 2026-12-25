@@ -46,14 +46,14 @@ def register_project_commands(subparsers) -> None:
                             help='Show the complete diagnostic report as JSON.')
         if command in {"init", "configure", "new", "resume", "start", "reset"}:
             parser.add_argument("--codex-binary", default="codex",
-                                help="Codex executable name or path (default: codex on PATH).")
+                                help="Codex executable name or path (default: verified managed executable on Windows when installed, otherwise codex on PATH).")
             parser.add_argument('--settings', choices=('ask', 'auto', 'manual', 'native'), default='ask',
                                 help='Ask for Codex defaults/manual selection (default), select a mode directly, or keep native settings.')
         if command in {"init", "configure", "reset"}:
-            parser.add_argument('--routing-profiles', type=Path, help='Optional JSON model preferences for the native Auto extension.')
-            parser.add_argument('--native-ui-archive', type=Path, help='Verified native Codex extension archive for offline integration setup.')
+            parser.add_argument('--routing-profiles', type=Path, help='Optional JSON model preferences for HarnEX Auto.')
+            parser.add_argument('--native-ui-archive', type=Path, help='Verified legacy Codex extension archive for offline integration setup.')
             parser.add_argument('--auto-model', choices=('manual', 'auto'), help='Default inference choice for new Codex launches; existing Codex preferences stay unchanged.')
-            parser.add_argument('--no-codex-integration', action='store_true', help='Do not install the native Auto extension; --retrieval controls Graft setup separately.')
+            parser.add_argument('--no-codex-integration', action='store_true', help='Skip Codex integration. Use --retrieval to control Graft setup separately.')
             parser.add_argument('--activate', choices=('ask', 'shell', 'skip'), default='ask', help='After native integration, offer a Bash with ~/.bashrc loaded; skip in noninteractive/JSON mode.')
             parser.add_argument('--retrieval', choices=('auto', 'off'), default='auto' if command == 'init' else None,
                                 help='Prepare Graft and Jev shadow advice on init (Jev needs TYPESAFE_API_KEY for queries), or disable retrieval. Config/reset preserve choices unless specified.')
@@ -191,6 +191,15 @@ def _project_path(value: Path, installer) -> Path:
 
 
 def _codex_command(binary: str) -> list[str]:
+    # The owned Windows command is a shell entry. Internal RPC and prompt inputs
+    # must go directly to its verified executable, never through batch expansion.
+    if os.name == "nt" and binary == "codex" and os.environ.get("HARNESS_TOOL_HOME"):
+        from . import codex_integration, official_codex
+        from .main import default_data_root
+        data_root = default_data_root()
+        receipt = codex_integration.read(data_root)
+        if receipt and receipt['schema'] == 2:
+            return [str(official_codex.binary(data_root))]
     executable = shutil.which(os.path.expanduser(binary))
     if executable is None:
         raise ProjectError(

@@ -242,6 +242,7 @@ class ExternalSourcesTests(unittest.TestCase):
                 self.execute('enable', '--package', str(self.base / 'package'), '--adopt-skill')
 
     def test_directory_alias_is_allowed_but_nested_links_are_not_followed(self):
+        """Resolve an explicit alias once and refuse redirected snapshot inputs."""
         import subprocess
         link = self.base / 'alias'
         if os.name == 'nt':
@@ -252,6 +253,11 @@ class ExternalSourcesTests(unittest.TestCase):
             link.symlink_to(self.external, target_is_directory=True)
             self.addCleanup(lambda: link.unlink(missing_ok=True))
         self.assertEqual(graft_sources.select(self.root, link), self.external)
+        with self.assertRaisesRegex(ValueError, 'symlinks|reparse'):
+            graft._invoke(REPO, self.root, link, {}, 'query', timeout=1)
+        for location in (link, link / 'model.py'):
+            with self.assertRaisesRegex(ValueError, 'symlinks|reparse'):
+                graft_sources.collect(self.root, {'registered': str(location)})
         # Selecting a broader directory must not silently follow that same link.
         container = self.base / 'external-container'
         container.mkdir()

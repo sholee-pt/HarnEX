@@ -52,6 +52,7 @@ def owned_definitions(path, expected_command):
 
 
 def selected_hooks(result, root, path, command):
+    """Accept only complete owned definitions with unambiguous native trust keys."""
     entries = result.get('data') if isinstance(result, dict) else None
     if not isinstance(entries, list) or len(entries) != 1 or not isinstance(entries[0], dict):
         raise ValueError('Unsupported hooks/list response')
@@ -86,16 +87,25 @@ def selected_hooks(result, root, path, command):
         selected[event] = hook
     if len(selected) != len(maintenance.EVENTS) or len({h['key'] for h in selected.values()}) != len(selected):
         raise ValueError('Codex did not expose all owned hooks; check hook support and managed policy')
+    for handler in selected.values():
+        if any(h is not handler and h.get('key') == handler['key'] for h in hooks):
+            raise ValueError('Another hook shares a HarnEX trust key; inspect /hooks')
     return selected
+
+
+def user_hooks_allowed(features, managed_only):
+    """Honor restrictions under both the current and legacy hook feature names."""
+    if managed_only is not None and managed_only is not False:
+        return False
+    return features is None or (isinstance(features, dict)
+                                and all(features.get(key, True) is True for key in ('hooks', 'codex_hooks')))
 
 
 def user_layer(result, path):
     config = result.get('config') if isinstance(result, dict) else None
     if not isinstance(config, dict):
         raise ValueError('Codex configuration is unavailable')
-    features = config.get('features') or {}
-    if (not isinstance(features, dict) or features.get('hooks', features.get('codex_hooks', True)) is False
-            or config.get('allow_managed_hooks_only') is True):
+    if not user_hooks_allowed(config.get('features'), config.get('allow_managed_hooks_only')):
         raise ValueError('Native settings disable user hooks; settings were not overridden')
     layers = result.get('layers')
     if not isinstance(layers, list):
@@ -128,9 +138,7 @@ def trust(command, root, path, expected_command, progress):
         if requirements is not None and not isinstance(requirements, dict):
             raise ValueError('Unsupported native requirements response')
         requirements = requirements or {}
-        features = requirements.get('featureRequirements') or {}
-        if (not isinstance(features, dict) or requirements.get('allowManagedHooksOnly') is True
-                or features.get('hooks', features.get('codex_hooks', True)) is False):
+        if not user_hooks_allowed(requirements.get('featureRequirements'), requirements.get('allowManagedHooksOnly')):
             raise ValueError('Managed policy disables user hooks; policy was not overridden')
         version = user_layer(call('config/read', {'cwd': str(root), 'includeLayers': True}), config_path)
         hooks = selected_hooks(call('hooks/list', {'cwds': [str(root)]}), root, path, expected)

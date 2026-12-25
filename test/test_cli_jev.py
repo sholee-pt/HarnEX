@@ -67,6 +67,19 @@ class JevTests(unittest.TestCase):
             self.assertEqual(self.advise()['state'], 'disabled')
         self.assertEqual(self.snapshot(), {})
 
+    def test_invalid_timestamps_disable_advice_without_overwriting_state(self):
+        """Keep malformed cache or backoff values from disrupting local retrieval."""
+        self.enable()
+        path = jev._path(self.root)
+        state = jev._read(path)
+        for update in ({'backoffUntil': 10**500}, {'cache': {'a' * 64: {'time': 10**500, 'scores': [0.5] * 6}}}):
+            with self.subTest(fields=list(update)), mock.patch.object(jev, '_request', side_effect=AssertionError('No API')):
+                path.write_text(json.dumps({**state, **update}))
+                before = path.read_bytes()
+                self.assertFalse(jev.enabled(self.root))
+                self.assertEqual(self.advise()['state'], 'unavailable')
+                self.assertEqual(path.read_bytes(), before)
+
     def test_automatic_setup_waits_for_graft_without_creating_state(self):
         with mock.patch.object(jev, '_request', side_effect=AssertionError('No API')):
             self.assertEqual(jev.automatic(self.root, REPO)['state'], 'unavailable')

@@ -111,12 +111,25 @@ class HookTrustTests(unittest.TestCase):
 
     def test_admin_and_explicit_native_hook_restrictions_are_never_overridden(self):
         for requirements, features in (({'allowManagedHooksOnly': True}, {}), ({'featureRequirements': {'hooks': False}}, {}),
+                                       ({'featureRequirements': {'hooks': True, 'codex_hooks': False}}, {}),
+                                       ({'featureRequirements': []}, {}), ({'allowManagedHooksOnly': 'unknown'}, {}),
+                                       (None, {'hooks': True, 'codex_hooks': False}), (None, {'hooks': 'disabled'}),
                                        (None, {'hooks': False}), (None, {'codex_hooks': False})):
             with self.subTest(requirements=requirements, features=features):
                 self.requirements, self.features = requirements, features
                 with self.assertRaisesRegex(ValueError, 'not overridden'):
                     self.trust()
         self.assertEqual(self.edits, [])
+
+    def test_foreign_handler_sharing_a_trust_key_cannot_receive_an_approval(self):
+        """Refuse ambiguous keys before writing either trust or its receipt."""
+        receipt = self.home / 'harness-maintenance-hooks.json'
+        before = self.config.read_bytes(), receipt.read_bytes()
+        self.hooks[-1]['key'] = self.hooks[0]['key']
+        with self.assertRaisesRegex(ValueError, 'shares a HarnEX trust key'):
+            self.trust()
+        self.assertEqual(self.edits, [])
+        self.assertEqual(before, (self.config.read_bytes(), receipt.read_bytes()))
 
     def test_customized_definitions_and_replaced_ownership_are_not_auto_trusted(self):
         original = self.path.read_bytes()

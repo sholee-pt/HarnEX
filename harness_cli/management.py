@@ -35,6 +35,11 @@ def run(args, source_root):
         arguments = ['--cd', str(root)]
         if not args.new:
             arguments += ['resume']
+        if args.codex_binary == 'codex':
+            from . import codex_integration, codex_entry
+            from .main import default_data_root
+            if (codex_integration.read(default_data_root()) or {}).get('schema') == 2:
+                return codex_entry.main(arguments)
         return subprocess.call([*project._codex_command(args.codex_binary), *arguments], env=codex_environment())
     if args.command in {'_complete-init', '_complete-config'}:
         code, report = project._report(source_root, root)

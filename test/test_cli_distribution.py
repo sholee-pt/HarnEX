@@ -156,6 +156,25 @@ class DistributionTests(unittest.TestCase):
             direct = subprocess.run([str(self.bin / "harness"), "--help"], capture_output=True, text=True, check=True)
             self.assertIn("fake-harness --help", direct.stdout)
 
+    @unittest.skipUnless(os.name == 'nt', 'Windows batch entry points')
+    def test_windows_commands_under_a_shared_unicode_home(self):
+        """Use the same non-ASCII home with both commands without changing the code page."""
+        from harness_cli.installation_paths import windows_entry
+        home = self.base / '사용자 이름'
+        root = home / 'tool data'
+        root.mkdir(parents=True)
+        (root / 'launcher.py').write_text('import sys; print(sys.argv[1:])\n', encoding='utf-8')
+        for codex, directory in ((False, home / 'bin dir'), (True, root / 'codex-bin')):
+            directory.mkdir()
+            path = directory / ('codex.cmd' if codex else 'harnex.cmd')
+            simulated = windows_entry(root, directory, str(home / 'runtime/python.exe'), codex=codex)
+            self.assertTrue(simulated.isascii())
+            self.assertIn(b'%~dp0', simulated)
+            path.write_bytes(windows_entry(root, directory, sys.executable, codex=codex))
+            run = subprocess.run([str(path), '--version'], cwd=self.base, capture_output=True, text=True, timeout=15)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            self.assertEqual(run.stdout.strip(), str((['_codex'] if codex else []) + ['--version']))
+
     def test_install_without_git_uses_content_hash_identity(self):
         (self.source / "_release.json").unlink()
         state = self.install(auto_update="off")

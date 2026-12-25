@@ -2,6 +2,7 @@
 
 | Version | Plan | Manifest | Transaction | Main change or patch |
 | :---: | :---: | :---: | :---: | --- |
+| [`v0.38.0‑beta`](#harnex-v0380-beta) | Schema&nbsp;3 | Schema&nbsp;7 | Schema&nbsp;2 | Use official Codex releases on Windows and isolate hook checks |
 | [`v0.37.0‑beta`](#harnex-v0370-beta) | Schema&nbsp;3 | Schema&nbsp;7 | Schema&nbsp;2 | Diagnose missing manifests, recover leftover instruction blocks and respect nested project boundaries |
 | [`v0.36.4‑beta`](#harnex-v0364-beta) | Schema&nbsp;3 | Schema&nbsp;7 | Schema&nbsp;2 | Consistent project diagnostics, guarded init/resume and complete platform release discovery |
 | [`v0.36.3‑beta`](#harnex-v0363-beta) | Schema&nbsp;3 | Schema&nbsp;7 | Schema&nbsp;2 | Skip reinstall choices for shared PATH registration without an installed tool |
@@ -109,6 +110,16 @@
 | [`v0.2.1‑beta`](#harness-for-codex-v021-beta) | Schema&nbsp;1 | Schema&nbsp;2 | None | True no-op updates, complete action-map checks, CI and fixture dry-run corrections |
 | [`v0.2.0‑beta`](#harness-for-codex-v020-beta) | Schema&nbsp;1 | Schema&nbsp;2 | None | JSON proposal, no-write dry-run, guarded deterministic apply, instruction precedence |
 | [`v0.1.0‑beta`](#harness-for-codex-v010-beta) | Direct&nbsp;generation | Schema&nbsp;1 | None | Project-adaptive agents and skills, native Codex paths, initial ownership manifest |
+
+## HarnEX v0.38.0-beta
+
+- Run the unmodified official Windows x86_64 Codex CLI with the same Auto adapter and in-conversation management as Linux. Check for Codex updates independently of HarnEX.
+- Preserve existing projects, profiles and owned installation records when switching from a version-specific Windows build. Older Windows release installers need a one-time reinstall with the new bootstrap.
+- Close the Windows app-server process tree after hook checks and relay disconnects. Keep usage and account errors from triggering model availability warnings.
+- Withhold automatic hook trust when identifiers or settings conflict. Reject a managed executable built for another operating system or architecture.
+- Preserve backups when a recovery journal is damaged, reject incomplete evaluation baselines and recheck retrieval paths and cached evidence before use.
+- Handle Windows command paths under a shared Unicode home and preserve interrupted runtimes on retry. Publish the Windows installer after the archive and checksums.
+- Enable Windows checkpoint reuse after confirming every verification process has exited. Keep the task blocked if isolation or cleanup cannot be confirmed.
 
 ## HarnEX v0.37.0-beta
 

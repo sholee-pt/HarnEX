@@ -10,16 +10,21 @@ from . import distribution as dist
 
 
 def prepare_integration(args, source_root):
-    """Finish a Linux installation before advertising the Codex management entry."""
-    if args.no_modify_path or args.no_codex_integration or sys.platform != 'linux':
+    """Finish the managed integration before advertising conversation controls."""
+    if args.no_modify_path or args.no_codex_integration or sys.platform not in {'linux', 'win32'}:
         return
     from .codex_integration import read, install
     from .main import version
     from . import presentation as ui
-    if dist.version_key(version(source_root)) < dist.version_key('0.32.0-beta') and read(args.data_dir) is None:
+    minimum = '0.38.0-beta' if sys.platform == 'win32' else '0.32.0-beta'
+    if dist.version_key(version(source_root)) < dist.version_key(minimum) and read(args.data_dir) is None:
         return
     with ui.Progress('Preparing official Codex integration', compact=True):
-        ui.report(install(args.data_dir, source_root), title='Codex integration')
+        result = install(args.data_dir, source_root)
+        ui.report(result, title='Codex integration')
+    if result.get('mode') == 'native':
+        print('Native mode selected. Use harnex init in a terminal or codex update --auto to recheck the adapter.')
+        return
     print('Ready: launch codex in any project and enter /harnex/ to choose Init or another management action.')
 
 

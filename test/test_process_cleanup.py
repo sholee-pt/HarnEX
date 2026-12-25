@@ -16,6 +16,71 @@ from unittest import mock
 from harness_cli import auto_relay, configuration, management_relay, presentation
 
 
+@unittest.skipUnless(os.name == 'nt', 'Windows nested app-server jobs')
+class WindowsJobCleanupTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        """Start a short-lived leader whose child retains both output pipes."""
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.script = self.root / 'server.py'
+        child = ('import os, time\nfrom pathlib import Path\n'
+                 'Path("ready").write_text(str(os.getpid()))\ntime.sleep(15)\n')
+        self.script.write_text('import subprocess, sys, time\nfrom pathlib import Path\n'
+                               'subprocess.Popen([sys.executable, "-B", "-c", ' + repr(child) + '])\n'
+                               'while not Path("ready").exists(): time.sleep(.01)\n')
+        self.command = [sys.executable, '-B', str(self.script)]
+
+    def test_metadata_close_stops_only_its_own_descendants_after_leader_exit(self):
+        """Closing a completed server must release pipes without affecting other jobs."""
+        from harness_cli import locking, windows_job
+        other, owner = windows_job.popen([sys.executable, '-B', '-c', 'import time; time.sleep(15)'])
+        try:
+            server = configuration.Server(self.command, self.root, presentation.Progress('Fixture', stream=io.StringIO()))
+            try:
+                self.assertEqual(server.process.wait(timeout=5), 0)
+                child = int((self.root / 'ready').read_text())
+                self.assertTrue(locking.process_alive(child))
+            finally:
+                server.close()
+            server.close()
+            self.assertFalse(any(thread.is_alive() for thread in server.readers))
+            self.assertFalse(locking.process_alive(child))
+            self.assertIsNone(other.poll())
+        finally:
+            owner.close()
+            other.wait(timeout=5)
+
+    async def test_async_backend_releases_pipes_after_leader_exit(self):
+        """An expired relay backend cannot keep the client waiting for its descendants."""
+        from harness_cli import windows_job
+        process, job = await windows_job.spawn(*self.command, cwd=self.root, start_new_session=True,
+                                               stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+        try:
+            for _ in range(250):
+                if process.returncode is not None:
+                    break
+                await asyncio.sleep(.02)
+            self.assertEqual(process.returncode, 0)
+            self.assertFalse(process.stdout.at_eof())
+        finally:
+            job.close()
+            await asyncio.wait_for(process.communicate(), 5)
+        self.assertTrue(process.stdout.at_eof())
+        self.assertTrue(process.stderr.at_eof())
+
+    async def test_failed_assignment_never_runs_the_command_outside_its_job(self):
+        """A parent job restriction must not silently run an unmanaged backend."""
+        from harness_cli import windows_job
+        command = [sys.executable, '-B', '-c', 'from pathlib import Path; Path("started").touch()']
+        with mock.patch.object(windows_job.Job, 'start', side_effect=PermissionError('job denied')):
+            with self.assertRaisesRegex(PermissionError, 'job denied'):
+                windows_job.popen(command, cwd=self.root)
+            with self.assertRaisesRegex(PermissionError, 'job denied'):
+                await windows_job.spawn(*command, cwd=self.root)
+        self.assertFalse((self.root / 'started').exists())
+
+
 @unittest.skipUnless(os.name == 'posix', 'POSIX owned process groups')
 class ExitedLeaderCleanupTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):

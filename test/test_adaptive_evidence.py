@@ -274,6 +274,26 @@ class AdaptiveEvidenceTests(unittest.TestCase):
         result = self.manager.recommend(self.group(), base, [base, candidate])
         self.assertEqual(result, {'pair': candidate, 'reason': 'observed-quality-recovery'})
 
+    def test_invalid_observations_are_preserved_and_reported_as_bad_state(self):
+        """Reject non-scalar enum values and unrepresentable observation times."""
+        self.manager.configure(True)
+        reference = self.populate('model', 'effort', 30, 10, count=1)[0]
+        path = self.manager.location()
+        original = self.manager.read()
+        for collection in ('samples', 'pending'):
+            for field, value in (('outcome', []), ('source', {}), ('cause', []), ('at', 10**500)):
+                with self.subTest(collection=collection, field=field):
+                    state = copy.deepcopy(original)
+                    if collection == 'pending':
+                        sample = state['samples'].pop(reference)
+                        state['pending'][reference] = {key: sample[key] for key in ('at', 'outcome', 'source', 'cause')}
+                    state[collection][reference][field] = value
+                    path.write_text(json.dumps(state))
+                    before = path.read_bytes()
+                    with self.assertRaises(ValueError):
+                        self.manager.configure(False)
+                    self.assertEqual(path.read_bytes(), before)
+
     def test_privacy_bad_settings_and_unknown_tokens_are_preserved(self):
         self.manager.configure(True)
         references = self.populate('private-model', 'future-effort', None, 100, count=1)

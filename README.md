@@ -5,8 +5,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/sholee-pt/HarnEX/tree/v0.37.0-beta"><img src="https://img.shields.io/badge/Version-v0.37.0--beta-2563EB.svg?style=flat-square" alt="Version: v0.37.0-beta"></a>
-  <a href="https://github.com/sholee-pt/HarnEX/actions/workflows/codex-beta.yml"><img src="https://github.com/sholee-pt/HarnEX/actions/workflows/codex-beta.yml/badge.svg?branch=v0.37.0-beta&amp;event=workflow_dispatch" alt="Linux verification and release status"></a>
+  <a href="https://github.com/sholee-pt/HarnEX/tree/v0.38.0-beta"><img src="https://img.shields.io/badge/Version-v0.38.0--beta-2563EB.svg?style=flat-square" alt="Version: v0.38.0-beta"></a>
+  <a href="https://github.com/sholee-pt/HarnEX/actions/workflows/codex-beta.yml"><img src="https://github.com/sholee-pt/HarnEX/actions/workflows/codex-beta.yml/badge.svg?branch=v0.38.0-beta&amp;event=workflow_dispatch" alt="Linux verification and release status"></a>
   <a href="#agent-editions"><img src=".github/badges/agent-codex.svg" alt="Agent: Codex"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-64748B.svg?style=flat-square" alt="License: Apache 2.0"></a>
 </p>
@@ -24,20 +24,20 @@
   <a href="CHANGELOG.md">Changelog</a>
 </p>
 
-**HarnEX extends Codex CLI with guided project setup, in-conversation management, project switching and optional Auto model selection.** On Linux, these controls work inside the unmodified official Codex CLI terminal through a local adapter, preserving its conversations, renderer, history and permission controls.
+**HarnEX extends Codex CLI with guided project setup, in-conversation management, project switching and optional Auto model selection.** With the v0.38.0-beta source on Linux and Windows x86_64, these controls work inside the unmodified official Codex CLI terminal through a local adapter, preserving its conversations, renderer, history and permission controls.
 
 Behind that experience, HarnEX brings its own project-analysis, orchestration and safe-update logic. It derives agents and skills from workspace evidence, distinguishes direct work from delegation and coordination, and materializes validated plans before applying changes with ownership and hash checks. One shared project harness keeps those decisions consistent across plain folders, Git worktrees and workspaces containing multiple repositories.
 
 | Layer | What HarnEX adds |
 | --- | --- |
-| Inside Codex CLI on Linux | `/harnex/` menus, guided setup, local status, project preferences, queued project switching and update choices |
+| Inside Codex CLI on Linux and Windows | `/harnex/` menus, guided setup, local status, project preferences, queued project switching and update choices |
 | Project harness | Project-specific instructions, evidence-based agent/skill selection and task-level orchestration contracts |
 | Controlled changes | Deterministic plan generation, validation, ownership checks, recoverable changes and opt-in maintenance |
 | Optional assistance | Auto model/effort routing, local Graft retrieval and separately configured Jev advice |
 
-Windows uses a separate native package and terminal management commands; it does not yet provide Linux's in-conversation management adapter. Routing rules and structural checks do not establish measured cost or quality gains. See [architecture](docs/architecture.md), [management](docs/management.md) and [routing](docs/routing.md).
+The **published Windows v0.36.4-beta** installer still uses a separate native package and terminal management commands. For the new Windows experience, use the [source installer](#for-windows). See [architecture](docs/architecture.md), [management](docs/management.md) and [routing](docs/routing.md).
 
-**Changes in the v0.37.0-beta source** include a check for leftover harness instructions before project setup calls a model. If the manifest is missing, you can [preview a repair](https://github.com/sholee-pt/HarnEX/blob/v0.37.0-beta/docs/sessions.md#missing-manifest-and-leftover-instructions) and confirm it to back up the instructions and remove the reviewed block. Project selection also respects nested workspace boundaries and directory aliases.
+**New in the v0.38.0-beta source** — Windows can install and update the official Codex CLI independently of HarnEX. The same local adapter provides `/harnex/`, Auto and project switching on both systems. Windows hook checks now clean up their own child processes. If a project has leftover instructions without a manifest, [preview a repair](https://github.com/sholee-pt/HarnEX/blob/v0.38.0-beta/docs/sessions.md#missing-manifest-and-leftover-instructions) before regenerating it.
 
 **Beta releases:** **[v0.36.4-beta](https://github.com/sholee-pt/HarnEX/releases/tag/v0.36.4-beta)** is published for Linux and Windows x86_64 from the same source commit. Linux includes `/harnex/` controls; Windows includes its separately verified native package. Both install the `harnex` command.
 
@@ -54,10 +54,10 @@ harnex --version
 
 Previous releases retain their version tags and installation commands on the [Releases page](https://github.com/sholee-pt/HarnEX/releases). Starting with v0.36.0-beta, standalone installers are named `install_harnex.sh` and `install_harnex.ps1`; use them only after the corresponding platform assets are published.
 
-For source installation or development, clone the **v0.37.0-beta** branch:
+For source installation or development, clone the **v0.38.0-beta** branch:
 
 ```bash
-git clone --branch v0.37.0-beta --single-branch https://github.com/sholee-pt/HarnEX.git HarnEX
+git clone --branch v0.38.0-beta --single-branch https://github.com/sholee-pt/HarnEX.git HarnEX
 bash HarnEX/installer/install.sh
 harnex --version
 ```
@@ -78,29 +78,31 @@ Invoke-WebRequest 'https://github.com/sholee-pt/HarnEX/releases/download/v0.36.4
 harnex --version
 ```
 
-For Windows development, the source installer below prepares the CLI. Use the published installer above for a matching Windows native package.
+**To use the new Windows integration now**, install from the v0.38.0-beta branch below. Choose `reuse` if prompted. The old Windows updater expects a version-specific UI archive and cannot discover the new format on its own.
 
 ```powershell
-git clone --branch v0.37.0-beta --single-branch https://github.com/sholee-pt/HarnEX.git HarnEX
+git clone --branch v0.38.0-beta --single-branch https://github.com/sholee-pt/HarnEX.git HarnEX
 & ./HarnEX/installer/install.ps1
 harnex --version
 ```
 
-The standalone installer verifies the ZIP, prepares an isolated Python 3.11 environment and Git, and registers the command in user PATH. First project setup requires an already installed Codex CLI with working account/provider access: HarnEX runs that CLI before installing its own Windows integration. Use an interactive PowerShell terminal. If `codex` resolves to a `.cmd` or `.bat` wrapper, select the actual native `codex.exe` with `--codex-binary`; batch wrappers are rejected. Replace the following paths with your project, existing Markdown brief and native executable:
+The source installer prepares the official Codex CLI, checks its version and Auto capabilities, and registers both commands on user PATH. Open a new PowerShell window if needed, then run the following in your project.
 
 ```powershell
-harnex init --project 'C:\path\to\project' --goal-file 'C:\path\to\PROJECT.md' --codex-binary 'C:\path\to\codex.exe'
-# Open a new terminal after integration changes PATH:
+Get-Command codex -All
+codex --version
 codex --cd 'C:\path\to\project'
 ```
 
-After successful project configuration, `init/config` downloads the matching Windows native package with Auto and Windows helpers. This is separate from Linux's official-package adapter: the `/harnex/` management menu, independent official Codex updates and observed-outcome Auto advice below apply to Linux. Use terminal `harnex` commands on Windows. Graft automatic setup and persistent Jev login remain Linux-only. Windows publication requires separate authorization and validation for each release; future Linux releases do not imply Windows assets. From v0.36.1-beta, release-channel updates select only releases with complete assets for the current OS and architecture. Older installed updaters still require you to confirm the target's Windows files before accepting an update. See [Windows setup and updates](docs/installation.md#windows-setup-and-updates).
+Choose **Project → Init** in `/harnex/` and **Auto** in `/model`. Codex handles login and project trust. If another Codex command takes precedence, see [Windows setup and updates](docs/installation.md#windows-setup-and-updates). Use `-NoCodexIntegration` to install just HarnEX. Automatic Graft setup and persistent Jev login remain Linux-only.
 
-When migrating from 0.10.0-beta, run this installer once: its updater cannot discover the new unprefixed branches. If a verified installation exists, choose **`reuse`** to retain tool preferences or **`reset`** to reset HarnEX update preferences, its check cache and managed PATH registration. Project harnesses and unrelated settings are preserved. Shared PATH registration alone does not trigger this choice. Unattended installation accepts `--existing reuse|reset` on Linux or `-Existing reuse|reset` on Windows. See [installation options](https://github.com/sholee-pt/HarnEX/blob/v0.37.0-beta/docs/installation.md).
+If you use the earlier **v0.36.4-beta Windows download**, start with an existing Codex CLI and use terminal `harnex init`. That version installs its separate Auto package after configuration. Select a native executable with `--codex-binary 'C:\path\to\codex.exe'` if needed.
+
+When migrating from 0.10.0-beta, run this installer once: its updater cannot discover the new unprefixed branches. If a verified installation exists, choose **`reuse`** to retain tool preferences or **`reset`** to reset HarnEX update preferences, its check cache and managed PATH registration. Project harnesses and unrelated settings are preserved. Shared PATH registration alone does not trigger this choice. Unattended installation accepts `--existing reuse|reset` on Linux or `-Existing reuse|reset` on Windows. See [installation options](https://github.com/sholee-pt/HarnEX/blob/v0.38.0-beta/docs/installation.md).
 
 ## Quick Start
 
-Default Linux installation also prepares the official Codex CLI command. Codex CLI handles login and retains its native model, trust, sandbox and approval settings. After applying PATH, you can start setup entirely from its terminal screen:
+Default installation from this branch also prepares the official Codex CLI command. Codex CLI handles login and retains its native model, trust, sandbox and approval settings. After applying PATH, you can start setup entirely from its terminal screen:
 
 ```bash
 codex
@@ -130,13 +132,13 @@ On Linux, `init` also prepares local Graft retrieval and enables Jev shadow advi
 
 Choose **Codex defaults**, **Manual** or **Keep native settings** with the arrow keys and Enter. Codex defaults uses the recommended model and reasoning from your Codex catalog for configuration; it preserves supported saved choices when resuming and does not enable per-request HarnEX Auto routing. Manual offers the available models, reasoning levels and permissions. Keep native settings skips model discovery and adds no model, reasoning or permission overrides. `--settings auto|manual|native` selects a mode directly. Three concise stages show configuration progress and file validation. Questions and approvals stay visible. See [session settings](docs/sessions.md#session-settings).
 
-After successful setup, interactive `init` offers two project preferences: **maintenance** (`off`, `suggest`, `auto`) and **observed-outcome advice for Auto** (`off`, `on`). Each menu explains its effect; Enter keeps the current setting. New projects start with both off. Maintenance reviews can use conversation tokens; local Auto advice makes no extra model call and needs recorded quality feedback. Its observation and selection path requires the Linux adapter; enabling the preference does not add it to the Windows native package. Change either later with `harnex maintenance --mode suggest` or `harnex routing --adaptive on`. These commands and status checks are also listed in `.harness/GUIDE.md`. See [maintenance](docs/maintenance.md) and [Auto advice](docs/routing.md#optional-outcome-based-auto-advice).
+After successful setup, interactive `init` offers two project preferences: **maintenance** (`off`, `suggest`, `auto`) and **observed-outcome advice for Auto** (`off`, `on`). Each menu explains its effect; Enter keeps the current setting. New projects start with both off. Maintenance reviews can use conversation tokens; local Auto advice makes no extra model call and needs recorded quality feedback. Live observation and selection require the official CLI adapter and an active Auto session. Change either later with `harnex maintenance --mode suggest` or `harnex routing --adaptive on`. These commands and status checks are also listed in `.harness/GUIDE.md`. See [maintenance](docs/maintenance.md) and [Auto advice](docs/routing.md#optional-outcome-based-auto-advice).
 
 `init` also registers and trusts only HarnEX maintenance hooks through Codex's native interface, even when both preferences are off. Trust stays ready when a project feature is enabled later; it does not enable the feature. Use `init --hook-trust manual` to leave trust unchanged. Unsupported Codex capabilities or managed restrictions produce manual guidance instead.
 
 ### Conversations and project maintenance
 
-Inside a Linux adapter conversation, type `/harnex/status` for the boxed
+Inside a conversation opened through the adapter, type `/harnex/status` for the boxed
 dashboard or `/harnex/settings` for preferences. `/harnex/init` and
 `/harnex/config` use the current conversation for generation and review.
 These qualified inputs are handled by the adapter; they are not entries in the
@@ -144,7 +146,7 @@ built-in `/` completion menu. Terminal commands remain available. See
 [management commands, project switching and removal](docs/management.md).
 
 After `init`, run **`codex`** and select **Auto** at the top of `/model`.
-The Linux integration downloads an unmodified official Codex release and connects its
+The integration downloads an unmodified official Codex release and connects its
 original terminal to a local Auto adapter. The composer, colors, shortcuts,
 approvals and native history remain Codex-owned. Your separately installed Codex
 is preserved. Codex updates no longer require a Harness-specific Codex build.
@@ -165,7 +167,7 @@ keep the current selection. These are routing rules, not measured performance ra
 For Auto to start enabled, configure with `--auto-model auto`; otherwise native
 model defaults remain in effect until you select Auto. This preference is owned
 by HarnEX and does not rewrite global Codex settings. The Auto integration
-is currently validated on Linux x86_64. Linux aarch64 packages are resolved from
+supports Linux and Windows x86_64. Linux aarch64 packages are resolved from
 official releases but are not covered by the x86_64 terminal gate. On unsupported platforms, use
 `--no-codex-integration` with a separately installed Codex; Auto is unavailable.
 See [integration and routing](docs/routing.md).
@@ -179,7 +181,7 @@ See [integration and routing](docs/routing.md).
 | `routing --adaptive status` | Inspect local Auto evidence; `--adaptive on` or `off` changes its use without selecting a model |
 | `status` | Read-only installation, compatibility and evidence status, with a suggested next command |
 | `doctor` | Read-only ownership, manifest, references and activation checks |
-| `recover-pointer` | In v0.37.0-beta source, preview a [leftover instruction block](https://github.com/sholee-pt/HarnEX/blob/v0.37.0-beta/docs/sessions.md#missing-manifest-and-leftover-instructions) with `harnex recover-pointer --project PATH`. After review, use the printed command with `--confirm DIGEST`. |
+| `recover-pointer` | From v0.37.0-beta, preview a [leftover instruction block](https://github.com/sholee-pt/HarnEX/blob/v0.38.0-beta/docs/sessions.md#missing-manifest-and-leftover-instructions) with `harnex recover-pointer --project PATH`. After review, use the printed command with `--confirm DIGEST`. |
 | `skills` | List project skills; `skills add --source PATH --dry-run` previews a reviewed local specialist skill import |
 | `update --check` | Check for a newer complete HarnEX release for the current OS and architecture, or the explicitly pinned source branch, without installing it |
 | `update` | Update HarnEX and migrate an existing integration; project agents and skills are reviewed separately |
@@ -237,19 +239,19 @@ After reinstalling, run `status` in a project to recognize its retained harness.
 ## Documentation
 
 - [Native Codex CLI integration and automatic model routing](docs/routing.md)
-- [Installation, reinstall choices and troubleshooting](https://github.com/sholee-pt/HarnEX/blob/v0.37.0-beta/docs/installation.md)
-- [Project and conversation lifecycle](https://github.com/sholee-pt/HarnEX/blob/v0.37.0-beta/docs/sessions.md)
+- [Installation, reinstall choices and troubleshooting](https://github.com/sholee-pt/HarnEX/blob/v0.38.0-beta/docs/installation.md)
+- [Project and conversation lifecycle](https://github.com/sholee-pt/HarnEX/blob/v0.38.0-beta/docs/sessions.md)
 - [Bounded maintenance and local records](docs/maintenance.md)
 - [Optional task checkpoints and selective resume](.agents/skills/harness/references/task-checkpoints.md)
 - [Optional local Graft retrieval](docs/retrieval.md)
 - [Optional Jev advice, local observations and evaluation limits](docs/jev.md)
 - [Dependency and optimization review](docs/optimization-review.md)
 - [Beta versioning and migration](docs/versioning.md)
-- [Generated structure and design](https://github.com/sholee-pt/HarnEX/blob/v0.37.0-beta/docs/architecture.md)
-- [Quality evaluation and optional local evidence](https://github.com/sholee-pt/HarnEX/blob/v0.37.0-beta/docs/evaluation.md)
+- [Generated structure and design](https://github.com/sholee-pt/HarnEX/blob/v0.38.0-beta/docs/architecture.md)
+- [Quality evaluation and optional local evidence](https://github.com/sholee-pt/HarnEX/blob/v0.38.0-beta/docs/evaluation.md)
 - [Workflow efficiency, instruction inventory and selected OMX concepts](docs/workflow-efficiency.md)
 - [External specialist skills and selected upstream improvements](docs/external-skills.md)
-- [Release assets and verification](https://github.com/sholee-pt/HarnEX/blob/v0.37.0-beta/docs/distribution.md)
+- [Release assets and verification](https://github.com/sholee-pt/HarnEX/blob/v0.38.0-beta/docs/distribution.md)
 - [Changelog](CHANGELOG.md) · [GitHub Releases](https://github.com/sholee-pt/HarnEX/releases) · [Contributing](CONTRIBUTING.md)
 
 ## Agent editions

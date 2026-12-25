@@ -1,4 +1,4 @@
-"""Independently updated, unmodified official Linux Codex packages."""
+"""Independently updated, unmodified official Linux and Windows Codex packages."""
 from __future__ import annotations
 
 import os
@@ -13,15 +13,19 @@ from . import distribution as dist, native_package as package, release_updates a
 
 REPOSITORY = 'openai/codex'
 POINTER = 'official-codex.json'
+ENTRYPOINTS = {'x86_64-unknown-linux-musl': 'bin/codex', 'aarch64-unknown-linux-musl': 'bin/codex',
+               'x86_64-pc-windows-msvc': 'bin/codex.exe'}
 
 
 def target():
-    if platform.system() != 'Linux':
-        raise ValueError('Official Codex relay integration is currently released for Linux only')
+    """Resolve the official package for the running OS and architecture."""
+    system = platform.system()
     machine = {'amd64': 'x86_64', 'x86_64': 'x86_64', 'aarch64': 'aarch64', 'arm64': 'aarch64'}.get(platform.machine().lower())
-    if not machine:
-        raise ValueError('No verified official Codex package for this architecture')
-    return machine + '-unknown-linux-musl'
+    if machine and system == 'Linux':
+        return machine + '-unknown-linux-musl'
+    if machine == 'x86_64' and system == 'Windows':
+        return 'x86_64-pc-windows-msvc'
+    raise ValueError('No verified official Codex package for this platform. Use --no-codex-integration.')
 
 
 def release_version(value):
@@ -37,11 +41,13 @@ def read(data_root):
     if not pointer.exists():
         return None
     state = dist._read_json(pointer)
+    if not isinstance(state, dict) or not isinstance(state.get('target'), str):
+        raise ValueError('Invalid official Codex pointer; preserve installation')
     legacy = set(state) == {'schema', 'version', 'target'} and state.get('schema') == 1
     native = set(state) == {'schema', 'version', 'target', 'mode'} and state.get('schema') == 2 and state.get('mode') == 'native'
     if (not (legacy or native)
             or not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', str(state['version']))
-            or state['target'] not in {'x86_64-unknown-linux-musl', 'aarch64-unknown-linux-musl'}):
+            or state['target'] not in ENTRYPOINTS):
         raise ValueError('Invalid official Codex pointer; preserve installation')
     return state
 
@@ -50,12 +56,16 @@ def directory(root, state):
     return dist._storage_path(Path(root) / 'official-codex' / state['version'] / state['target'])
 
 
-def verify(folder):
+def verify(folder, *, platform_target=None, version=None):
+    """Check the whole release and bind its executable to the selected target."""
     receipt = dist._read_json(folder / 'harness-ui.json')
-    if receipt.get('schema') != 1 or receipt.get('owner') != 'harness-official-codex':
+    platform_target = platform_target or folder.name
+    if (not isinstance(receipt, dict) or receipt.get('schema') != 1 or receipt.get('owner') != 'harness-official-codex'
+            or platform_target not in ENTRYPOINTS or receipt.get('target') != platform_target
+            or receipt.get('version') != (version or folder.parent.name)):
         raise ValueError('Unowned official Codex package preserved')
     files, directories = package.inventory(folder)
-    if files != receipt.get('files') or sorted(directories) != receipt.get('directories') or 'bin/codex' not in files:
+    if files != receipt.get('files') or sorted(directories) != receipt.get('directories') or ENTRYPOINTS[platform_target] not in files:
         raise ValueError('Modified official Codex package preserved')
     return receipt
 
@@ -64,16 +74,18 @@ def binary(root):
     state = read(root)
     if state is None:
         raise ValueError('Official Codex has not been installed; run harnex config')
+    if state['target'] != target():
+        raise ValueError('Official Codex is for a different platform. Run codex update to install the matching package.')
     folder = directory(root, state)
     verify(folder)
-    return folder / 'bin/codex'
+    return folder / ENTRYPOINTS[state['target']]
 
 
 def check(root, *, timeout=5):
     state = read(root)
     release = releases.metadata(REPOSITORY, 'releases/latest', timeout=timeout)
     version = release_version(release)
-    newer = state is None or dist._version(version) > dist._version(state['version'])
+    newer = state is None or dist._version(version) > dist._version(state['version']) or state['target'] != target()
     return {'updateAvailable': newer, 'currentVersion': state['version'] if state else None,
             'availableVersion': version, 'release': release}
 
@@ -94,6 +106,7 @@ def install(root, *, selected=None, native_fallback=None, prefer_auto=False):
         return executable
     release = selected['release']
     version, platform_target = release_version(release), target()
+    entry = ENTRYPOINTS[platform_target]
     if before and dist._version(version) < dist._version(before['version']):
         raise ValueError('Official Codex downgrade refused')
     value = releases.asset(release, 'codex-package-' + platform_target + '.tar.gz', REPOSITORY)
@@ -116,7 +129,7 @@ def install(root, *, selected=None, native_fallback=None, prefer_auto=False):
         releases.download(value, archive)
         unpacked = temporary / 'package'
         package.extract(archive, unpacked)
-        executable = unpacked / 'bin/codex'
+        executable = unpacked / entry
         if not executable.is_file():
             raise ValueError('Official package has no Codex entry point')
         # Prove the packaged executable can start before switching the pointer.
@@ -131,17 +144,19 @@ def install(root, *, selected=None, native_fallback=None, prefer_auto=False):
             if read(root) != before:
                 raise ValueError('Official Codex changed during download; retry')
             if destination.exists():
-                verify(destination)
-                probe(destination / 'bin/codex')
+                saved = verify(destination)
+                if saved.get('archiveSha256') != value['digest'][7:] or saved['files'] != files:
+                    raise ValueError('Existing official Codex package differs from the selected release')
+                probe(destination / entry)
             else:
                 created = [path for path in (destination.parent.parent, destination.parent) if not path.exists()]
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 staging = Path(tempfile.mkdtemp(prefix='.pending-', dir=destination.parent))
                 try:
                     shutil.copytree(unpacked, staging, dirs_exist_ok=True)
-                    verify(staging)
+                    verify(staging, platform_target=platform_target, version=version)
                     # An unsupported adapter needs an explicit native-only choice.
-                    probe(staging / 'bin/codex')
+                    probe(staging / entry)
                     os.replace(staging, destination)
                 finally:
                     if staging.exists():
@@ -152,7 +167,7 @@ def install(root, *, selected=None, native_fallback=None, prefer_auto=False):
                         except OSError:
                             pass
             dist._write_json(root / POINTER, state)
-    return destination / 'bin/codex'
+    return destination / entry
 
 
 def removal_files(root):
@@ -165,7 +180,7 @@ def removal_files(root):
             if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', version.name):
                 raise ValueError('Unrecognized official Codex directory preserved')
             for folder in dist._storage_path(version).iterdir():
-                if folder.name not in {'x86_64-unknown-linux-musl', 'aarch64-unknown-linux-musl'}:
+                if folder.name not in ENTRYPOINTS:
                     raise ValueError('Unrecognized official Codex target preserved')
                 receipt = verify(dist._storage_path(folder))
                 files.update({folder / name: value for name, value in receipt['files'].items()})

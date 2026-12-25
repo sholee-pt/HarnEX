@@ -18,6 +18,7 @@ from typing import Iterable
 from urllib.parse import unquote, urlsplit
 
 import harness_metadata
+from harness_eval_lock import project_locked
 
 
 BEGIN_MARKER = "<!-- harness:begin -->"
@@ -639,6 +640,8 @@ def transaction_status(root: Path) -> dict | None:
         return {"state": "invalid", "detail": "transaction journal root is not an object"}
     if not isinstance(data.get("state"), str):
         return {"state": "invalid", "detail": "transaction state must be text"}
+    if data["state"] in {"orphaned-workspace", "orphaned-removal-workspace"}:
+        return {"state": "invalid", "detail": "an existing journal cannot identify an orphaned workspace"}
     return {
         "state": data.get("state", "invalid"),
         "transactionId": data.get("transactionId"),
@@ -715,6 +718,17 @@ def entry_status(root: Path, entry: dict) -> dict:
     return {"path": relative, "kind": kind, "state": state, "sha256": actual}
 
 
+def _validate_state_manifest(manifest: dict) -> None:
+    """Reject malformed ownership records before status, recording or migration."""
+    validate_runtime(manifest)
+    version = manifest.get("schemaVersion")
+    if type(version) is not int or not 1 <= version <= CURRENT_SCHEMA_VERSION:
+        raise StateError(f"unsupported manifest schemaVersion: {version!r}")
+    entries = manifest.get("managedFiles")
+    if not isinstance(entries, list) or not all(isinstance(entry, dict) for entry in entries):
+        raise StateError("managedFiles must be an array of objects")
+
+
 def status_report(root: Path) -> dict:
     transaction = transaction_status(root)
     _, manifest = load_manifest(root)
@@ -727,17 +741,15 @@ def status_report(root: Path) -> dict:
             "files": [],
             "counts": {},
         }
-    validate_runtime(manifest)
-    entries = manifest.get("managedFiles", [])
-    if not isinstance(entries, list):
-        raise StateError("managedFiles must be an array")
+    _validate_state_manifest(manifest)
+    entries = manifest["managedFiles"]
     managed_paths = [
         entry.get("path")
         for entry in entries
-        if isinstance(entry, dict) and isinstance(entry.get("path"), str)
+        if isinstance(entry.get("path"), str)
     ]
     validate_file_namespace(managed_paths, label="manifest managedFiles")
-    files = [entry_status(root, entry) for entry in entries if isinstance(entry, dict)]
+    files = [entry_status(root, entry) for entry in entries]
     counts: dict[str, int] = {}
     for item in files:
         counts[item["state"]] = counts.get(item["state"], 0) + 1
@@ -774,12 +786,16 @@ def build_entries(root: Path, files: Iterable[str], block_files: Iterable[str]) 
     return sorted(entries, key=lambda item: item["path"])
 
 
+@project_locked
 def record_manifest(root: Path, files: list[str], block_files: list[str]) -> dict:
+    """Record initial ownership only in an empty template outside a pending transaction."""
+    if transaction_status(root) is not None:
+        raise StateError("cannot record while a Harness transaction is pending; recover it first")
     manifest_path, manifest = load_manifest(root)
     if manifest is None:
         raise StateError("create .harness/manifest.json from the bundled template before recording files")
-    validate_runtime(manifest)
-    if manifest.get("managedFiles"):
+    _validate_state_manifest(manifest)
+    if manifest["managedFiles"]:
         raise StateError(
             "managed files are already recorded; use harness_apply.py so existing hashes are checked before update"
         )
@@ -792,14 +808,16 @@ def record_manifest(root: Path, files: list[str], block_files: list[str]) -> dic
     return manifest
 
 
+@project_locked
 def migrate_manifest(root: Path) -> dict:
+    """Migrate a supported, intact legacy manifest under the project transaction lock."""
     if transaction_status(root) is not None:
         raise StateError("cannot migrate while a Harness transaction journal exists; recover it first")
     manifest_path, manifest = load_manifest(root)
     if manifest is None:
         raise StateError("missing .harness/manifest.json")
-    validate_runtime(manifest)
-    version = manifest.get("schemaVersion")
+    _validate_state_manifest(manifest)
+    version = manifest["schemaVersion"]
     if version in {
         UPGRADE_SOURCE_SCHEMA_VERSION,
         LOCAL_ONLY_UPGRADE_SOURCE_SCHEMA_VERSION,
@@ -939,7 +957,7 @@ def verify_snapshot(root: Path, snapshot: str) -> dict:
         data = json.loads(snapshot_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
         raise StateError(f"invalid snapshot: {exc}") from exc
-    if not isinstance(data, dict) or data.get("schemaVersion") != 1:
+    if not isinstance(data, dict) or type(data.get("schemaVersion")) is not int or data["schemaVersion"] != 1:
         raise StateError("snapshot root must be a schemaVersion 1 object")
     entries = data.get("files")
     if not isinstance(entries, list) or not all(isinstance(entry, dict) for entry in entries):

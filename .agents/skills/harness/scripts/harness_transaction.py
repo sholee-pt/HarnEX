@@ -150,7 +150,7 @@ def inspect_transaction(root: Path) -> dict:
     if status is None:
         return {"state": "none", "workspaces": []}
     if status.get("state") == "orphaned-workspace":
-        if workspace.is_symlink() or not workspace.is_dir():
+        if journal_path(root).exists() or workspace.is_symlink() or not workspace.is_dir():
             return {**status, "workspaces": [], "cleanupAllowed": False}
         workspaces = sorted(path.name for path in workspace.iterdir())
         return {**status, "workspaces": workspaces, "cleanupAllowed": True}
@@ -183,6 +183,8 @@ def clean_orphaned_workspace(root: Path) -> dict:
         raise TransactionError("orphaned transaction workspace is not a regular directory")
     workspaces = sorted(path.name for path in workspace.iterdir())
     workspace = _resolve_inside(root, TRANSACTIONS_RELATIVE)
+    if journal_path(root).exists():
+        raise TransactionError("a transaction journal appeared before cleanup; preserve the workspace")
     shutil.rmtree(workspace)
     harness_state.sync_directory(workspace.parent)
     return {"state": "orphaned-workspace", "cleaned": True, "workspaces": workspaces}
@@ -203,7 +205,7 @@ def _validate_mode(value: object, label: str) -> int:
 def validate_journal(root: Path, journal: object) -> dict:
     if not isinstance(journal, dict):
         raise TransactionError("transaction journal root must be an object")
-    if journal.get("schemaVersion") != TRANSACTION_SCHEMA_VERSION:
+    if type(journal.get("schemaVersion")) is not int or journal["schemaVersion"] != TRANSACTION_SCHEMA_VERSION:
         raise TransactionError(
             f"transaction schemaVersion must be {TRANSACTION_SCHEMA_VERSION}"
         )

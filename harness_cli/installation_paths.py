@@ -103,6 +103,22 @@ def record(path, value, *, reverse=False):
     return result
 
 
+def windows_entry(root, directory, python, *, codex=False):
+    """Let cmd expand a shared Unicode home without decoding it from batch text."""
+    paths = []
+    for path in (python, str(Path(root) / 'launcher.py')):
+        if not path.isascii() or (codex and len(paths) == 1):
+            try:
+                relative = os.path.relpath(path, directory)
+            except ValueError:
+                relative = None  # Separate drives require an absolute path.
+            if relative and relative.isascii():
+                path = '%~dp0' + relative
+        paths.append(path)
+    command = ' _codex' if codex else ''
+    return (f'@echo off\r\n"{paths[0]}" -B "{paths[1]}"{command} %*\r\n').encode()
+
+
 def shell_entry(root, directory, python, arguments=()):
     """Linux entrypoints follow their owned directory, not an old mount prefix."""
     root, directory, python = Path(root), Path(directory), Path(python)

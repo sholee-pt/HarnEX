@@ -1,6 +1,6 @@
 # Installation and troubleshooting
 
-HarnEX adds project-aware harness setup and management to Codex CLI. The default Linux installer prepares both HarnEX and the official Codex CLI integration; Windows setup has the separate prerequisites below.
+HarnEX adds project-aware harness setup and management to Codex CLI. The v0.38.0-beta source installer prepares the official Codex integration on Linux and Windows x86_64. Published older releases retain their original setup paths.
 
 ## HarnEX name and command migration
 
@@ -18,33 +18,39 @@ The [README installation guide](../README.md#installation-guide) provides the st
 
 On Linux, for the transition from a patched Codex installation, run the current release installer with `--existing reuse`, then `harnex config` once. This preserves project artifacts and moves the owned PATH entry to the official-release adapter. An older updater can install the new management source but still report a missing old-style native package; running the now-updated `config` completes that transition. Subsequent official Codex updates require no HarnEX rebuild. Auto's WebSocket dependency is prepared in the selected HarnEX interpreter during integration setup.
 
-Interactive Linux `codex` launches without a branch pin check both release channels and require a selection before downloads. Branch-pinned installations check official Codex only; run `harnex update` explicitly to update HarnEX from the selected source branch. Both historical `compatible` and `check` settings now request consent; `off` and `HARNESS_NO_UPDATE_CHECK=1` skip checks. Help, version, doctor, dry runs and noninteractive Codex commands do not check releases. For private GitHub access, an explicitly configured `HARNESS_GITHUB_TOKEN` or `GH_TOKEN` can authorize API calls; Git user.name/email are not authentication. Credentials are never forwarded to asset redirects.
+Interactive managed `codex` launches without a branch pin check both release channels and require a selection before downloads. Branch-pinned installations check official Codex only; run `harnex update` explicitly to update HarnEX from the selected source branch. Both historical `compatible` and `check` settings now request consent; `off` and `HARNESS_NO_UPDATE_CHECK=1` skip checks. Help, version, doctor, dry runs and noninteractive Codex commands do not check releases. For private GitHub access, an explicitly configured `HARNESS_GITHUB_TOKEN` or `GH_TOKEN` can authorize API calls; Git user.name/email are not authentication. Credentials are never forwarded to asset redirects.
 
 Interactive launch shows progress while checking releases and Auto compatibility. A failed release check keeps installed files available. Native fallback preserves Codex settings and history, but disables both HarnEX Auto and `/harnex/` management for that session. The terminal displays `status`, `init` and `config` commands for the selected project; run them after exiting Codex. An explicit native profile or `HARNESS_CODEX_NATIVE=1` keeps its original arguments and receives the same management guidance. Help and automation remain quiet native commands.
 
-Windows integration uses the separately published Windows x86_64 assets, available for v0.36.4-beta. Windows installation prepares the management CLI; `init/config` then prepares the matching HarnEX-versioned native Codex package with Auto. Open a new terminal after integration registers PATH. Linux's official-package adapter, `/harnex/` management menu and independent Codex update flow do not apply to that Windows package. Use terminal management commands; older updaters require you to check that a target release includes its Windows ZIP, PowerShell installer and matching native package before updating. Graft automatic setup and persistent Jev login remain Linux-only; environment-provided Jev keys remain supported. See [release verification](distribution.md).
+Windows now uses the same official-package adapter, `/harnex/` menu and independent Codex updates. This change does not add automatic Graft setup or persistent Jev login to Windows. Environment-provided Jev keys remain supported. See [release verification](distribution.md).
 
 ## Windows setup and updates
 
-First configuration needs an existing Codex CLI with working account/provider access. The Windows installer prepares HarnEX only; a new project's `init` resolves and runs Codex before downloading HarnEX's native integration. Check the selected command with `Get-Command codex -All`. Pass `--codex-binary 'C:\path\to\codex.exe'` when needed; `.cmd` and `.bat` wrappers are refused. `--native-ui-archive` supplies the package for the later integration step and does not replace this prerequisite. `init --install-only` installs just the project generator without Codex, but does not configure a project harness or prepare Auto.
+Run the [Windows source installer](../README.md#for-windows) under 64-bit PowerShell. Use `-Existing reuse` once to migrate from the version-specific native integration. Updaters that require the old UI archive cannot discover the new two-file Windows supplement. The installer preserves the original Codex command, project files, Auto preference and profile path. It replaces the registered HarnEX integration path only after checking the official package. Keep any edited or unrecognized files for review.
 
-Run full `init/config` in an interactive terminal, including when using `--json` or `--settings native`. Those options do not enable unattended configuration. After successful setup, open a new terminal and use `codex --cd 'C:\path\to\project'`; `--project` does not change the parent shell's working directory. If another Codex still wins PATH lookup, compare `Get-Command codex -All` with `codexIntegration.directory` in `harnex status --project PATH --json`, and select the owned native executable explicitly.
+If you installed a development version from Git, you can keep it when the same version is published. Reinstalling that version from a different package layout can fail the same-version content check. Use the original source for repairs or update to a newer version.
 
-From v0.36.1-beta, release-channel `update --check` and interactive update prompts select the highest published release with complete assets for the current OS and architecture. Linux x86_64/aarch64 require their source archive and installer; Windows x86_64 requires its ZIP, PowerShell installer and matching native package. Both require checksum/build metadata and unique uploaded assets with trusted URLs and SHA-256 digests. Other-platform-only and incomplete releases are skipped. If no compatible release exists, the check reports that it is unavailable instead of claiming the installation is current. Windows downloads its ZIP rather than the Linux source archive. An explicit source branch pin instead checks that branch; it does not establish published platform availability. Older installed updaters do not have this filter; confirm their target's Windows files or use a verified release installer.
+If the first setup stopped before recording the runtime and CLI, rerun the installer. When the default runtime still carries the exact ownership marker for this installation, the installer prints its path, leaves it intact and creates a separate `.retry.*` runtime. Review the retained directory before removing it. An unknown or redirected runtime is preserved for inspection. With an explicit `-CondaHome`, check the selected environment yourself before retrying.
 
-For an existing Windows integration, the updater downloads and verifies the native package against the selected source commit before activating the new tool. Failed download, checksum, package validation or concurrent integration changes leave the previous tool active. Final integration/PATH registration still follows tool activation and can fail separately; this is not a transaction covering every installation component. Resolve that error and use `init/config` to retry integration. `--no-update-check` suppresses the interactive offer but does not make explicitly requested configuration downloads offline.
+The official archive supplies `bin/codex.exe` and its helpers. The managed `codex.cmd` starts HarnEX with the project’s native environment. Internal configuration and hook checks use the verified executable directly. With a tool-only install or the old v0.36.4-beta Windows release, select an existing native `codex.exe` with `--codex-binary` if necessary. HarnEX refuses third-party batch wrappers for those operations. `init --install-only` installs the generator without configuring the project.
+
+Run full `init/config` in an interactive terminal, including when using `--json` or `--settings native`. Those options do not enable unattended configuration. After successful setup, open a new terminal and use `codex --cd 'C:\path\to\project'`; `--project` does not change the parent shell's working directory. If another Codex still wins PATH lookup, compare `Get-Command codex -All` with `codexIntegration.directory` in `harnex status --project PATH --json`, and run `codex.cmd` in the reported directory explicitly. System PATH entries, aliases and functions can take precedence over the user PATH.
+
+Release-channel checks select the newest complete publication for the running platform. Linux requires its tar archive and shell installer. Windows requires the ZIP and PowerShell installer, plus the matching native package for releases before v0.38.0-beta. Both require checksums and build metadata. Missing or incomplete platforms are skipped. An explicit source branch pin instead checks the selected branch.
+
+`harnex update` updates HarnEX. `codex update` updates the independent official release. `codex update --auto` also rechecks adapter support after native fallback. The official package is staged under the tool directory and verified before activation. An unsuccessful download leaves the current Codex selection in place. Tool activation and PATH registration are separate steps. If registration fails, resolve the reported issue and rerun the installer with `-Existing reuse`. Files added to a reused Conda environment after its original ownership record, including new dependencies, may remain after uninstall.
 
 For a selected verified Windows release, run its version-bound PowerShell installer with `-Existing reuse`, then use `init --project PATH` without a brief to retain an existing harness while refreshing integration, or `config --project PATH` for a reviewed project update. This reuse path requires an existing valid/compatible harness; resolve `status/doctor` errors first. A same-version `update` reports current and does not repair an earlier integration failure. Run `init/config` after resolving that failure. Reinstallation preserves downgrade checks; an older installer is not an automatic rollback.
 
 ## Options
 
-The default Linux install prepares the official Codex package and registers the
+The default Linux and Windows source installers prepare the official Codex package and register the
 Harness-aware `codex` entry point. After applying PATH, run `codex` and select
 Project → Init from `/harnex/`; no project CLI command is required first. Native account login
 and project trust still belong to Codex. Downloads or integration failures stop
 the installer before its completion message; rerun with `--existing reuse` after
-resolving them. `--no-codex-integration` keeps a tool-only install, while
-`--no-modify-path` also skips automatic integration. Existing registered entry
+resolving them. `--no-codex-integration` or `-NoCodexIntegration` keeps a tool-only install, while
+`--no-modify-path` or `-NoModifyPath` also skips automatic integration. Existing registered entry
 points are preserved by either opt-out; they are not uninstalled.
 
 | Linux | Windows | Effect |
@@ -55,7 +61,7 @@ points are preserved by either opt-out; they are not uninstalled.
 | `--existing ask\|reuse\|reset` | `-Existing ask\|reuse\|reset` | Verified existing-installation choice |
 | `--activate ask\|shell\|skip` | — | Ask to open a child Bash, open it explicitly, or skip activation |
 | `--no-modify-path` | `-NoModifyPath` | Skip PATH registration |
-| `--no-codex-integration` | — | Skip Linux Codex package and entry-point setup |
+| `--no-codex-integration` | `-NoCodexIntegration` | Skip the official Codex package and command setup |
 | `CONDA_EXE=/path/to/conda` | `-CondaExe PATH` | Use an existing environment manager |
 | — | `-CondaHome PATH` | Select a dedicated Miniforge location |
 
@@ -86,14 +92,14 @@ The [README Windows section](../README.md#for-windows) tracks the latest availab
 ## Source installation
 
 ```bash
-git clone --branch v0.37.0-beta --single-branch https://github.com/sholee-pt/HarnEX.git
+git clone --branch v0.38.0-beta --single-branch https://github.com/sholee-pt/HarnEX.git
 bash HarnEX/installer/install.sh
 source ~/.bashrc
 ```
 
-On Windows, the source installer can be exercised from PowerShell for development: `& ./HarnEX/installer/install.ps1` under your normal script execution policy. This does not establish a verified Windows native release. The source scripts install an existing checkout; `install_harnex.sh` and `.ps1` first download a release and then invoke the corresponding source installer. Installation does not alter project Git state.
+On Windows, the source installer can be exercised from PowerShell for development: `& ./HarnEX/installer/install.ps1` under your normal script execution policy. This installs the current checkout independently of the published Windows ZIP. The source scripts install an existing checkout; `install_harnex.sh` and `.ps1` first download a release and then invoke the corresponding source installer. Installation does not alter project Git state.
 
-Selecting a branch in `git clone` selects the initial source only; it does not pin HarnEX's update channel. New installations without an explicit HarnEX branch pin follow published releases, while `reuse` preserves an existing pin. For deliberate development tracking, the Linux source installer accepts `--branch v0.37.0-beta`; the installed CLI also accepts `harnex update --branch v0.37.0-beta`. That CLI command can update source immediately and saves the pin. It does not publish or verify a matching Windows native package.
+Selecting a branch in `git clone` selects the initial source only; it does not pin HarnEX's update channel. New installations without an explicit HarnEX branch pin follow published releases, while `reuse` preserves an existing pin. For deliberate development tracking, the Linux source installer accepts `--branch v0.38.0-beta`; the installed CLI also accepts `harnex update --branch v0.38.0-beta`. That CLI command can update source immediately and saves the pin. Official Codex versions are resolved separately.
 
 The v0.33.0-beta updater introduces a source-layout contract while retaining the
 complete earlier file layout as an upgrade bridge. Later refactors can declare
@@ -183,7 +189,7 @@ in the diagnostic log; parent-shell and project environment settings are preserv
 
 The Linux installer asks whether to open a new Bash after installation. Enter or yes opens an interactive child shell that reads `~/.bashrc`; `exit` returns to the original shell. This executes your existing Bash startup instructions, including any environment initialization you have configured. It does not modify the parent shell. Choose no to skip. To apply settings in the original Bash, run **`source ~/.bashrc`**, or open a new terminal. Running `~/.bashrc` as a command tries to execute it and may report permission denied; executable permissions are not needed to source it. Use `~/.local/bin/harnex --version` to distinguish PATH lookup from command installation. A `bash installer/install.sh` child cannot export variables back into its parent shell. GitHub CLI is not required.
 
-The Windows PowerShell installer registers user PATH and refreshes that PowerShell process's PATH for the HarnEX command. Codex integration configured by `init/config` updates user PATH but cannot update its parent shell; open a new terminal and verify command resolution. A shared bin directory may remain on PATH after uninstall to preserve other commands.
+The Windows source installer registers user PATH and refreshes the current PowerShell process for `harnex` and the managed `codex` command when enabled. Changes from `init/config` take effect in a new terminal. A shared command directory can remain on PATH after uninstall.
 
 The installer displays an animated indicator and live elapsed seconds on an interactive terminal, with a detailed log location. It pauses animation while asking for a reinstall choice. Noninteractive/redirected output contains ordinary stage lines; Linux skips child-shell activation when there is no controlling terminal or `--no-modify-path` is selected. Failed downloads, environment setup or installation retain a diagnostic log. Colors are presentation only; redirected output remains readable. An incomplete pre-existing environment is preserved for review instead of being overwritten.
 

@@ -5,7 +5,6 @@ import hashlib
 from contextlib import contextmanager
 import hmac
 import json
-import math
 from pathlib import Path
 import re
 import secrets
@@ -60,10 +59,12 @@ def _path(root):
 def _read(path):
     if not path.exists():
         return None
+    if not path.is_file():
+        raise ValueError('Jev state must be a regular file')
     if path.stat().st_size > 256 * 1024:
         raise ValueError('Jev state exceeds its bound')
     value = json.loads(path.read_text(encoding='utf-8'))
-    if (not isinstance(value, dict) or value.get('owner') != OWNER or value.get('policy') != POLICY
+    if (not isinstance(value, dict) or value.get('owner') != OWNER or type(value.get('policy')) is not int or value['policy'] != POLICY
             or not isinstance(value.get('mode'), str) or value['mode'] not in {'off', 'shadow', 'suggest'}
             or not isinstance(value.get('model'), str) or not re.fullmatch(r'jev-\d+\.\d+\.\d+', value['model'])
             or type(value.get('dailyCalls')) is not int or not 1 <= value['dailyCalls'] <= 100
@@ -73,11 +74,11 @@ def _read(path):
             or any(type(v) is not int or v < 0 for v in value['metrics'].values())
             or set(value['metrics']) != {'calls', 'failures', 'cacheHits', 'inputTokens', 'outputTokens', 'milliseconds'}
             or type(value.get('day')) is not int or type(value.get('callsToday')) is not int or value['callsToday'] < 0
-            or type(value.get('backoffUntil')) not in (int, float) or not math.isfinite(value['backoffUntil'])):
+            or type(value.get('backoffUntil')) not in (int, float) or not 0 <= value['backoffUntil'] <= sys.float_info.max):
         raise ValueError('Invalid or unowned Jev state; preserved')
     for key, item in value['cache'].items():
         if (not re.fullmatch(r'[0-9a-f]{64}', key) or not isinstance(item, dict)
-                or type(item.get('time')) not in (int, float) or not math.isfinite(item['time'])
+                or type(item.get('time')) not in (int, float) or not 0 <= item['time'] <= sys.float_info.max
                 or not isinstance(item.get('scores'), list) or not 6 <= len(item['scores']) <= 20
                 or any(type(p) not in (int, float) or not 0 <= p <= 1 for p in item['scores'])
                 or ('relevant' in item and (not isinstance(item['relevant'], list)

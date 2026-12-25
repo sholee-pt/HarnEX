@@ -24,7 +24,7 @@ root instruction file (nonempty `AGENTS.override.md`, then `AGENTS.md`, then con
 create an override to bypass existing guidance. Existing explicit-skill projects
 remain readable and migrate to a managed pointer on reviewed `config`.
 
-For an existing harness, `init` without `--goal` or `--goal-file` skips the configuration conversation and retains generated artifacts, but can still prepare preferences, hooks, retrieval and Codex integration. Supplying either brief option requests a reviewed update. Full configuration requires an interactive terminal and a resolvable Codex executable even with `--json` or `--settings native`; on Windows select the actual `codex.exe`, not a `.cmd`/`.bat` wrapper. See [Windows setup prerequisites](installation.md#windows-setup-and-updates).
+For an existing harness, `init` without `--goal` or `--goal-file` skips the configuration conversation and retains generated artifacts, but can still prepare preferences, hooks, retrieval and Codex integration. Supplying either brief option requests a reviewed update. Full configuration requires an interactive terminal and a resolvable Codex executable even with `--json` or `--settings native`; the Windows integration resolves its verified `codex.exe` internally. Explicit executable overrides must point to a native binary. See [Windows setup prerequisites](installation.md#windows-setup-and-updates).
 
 Normal `init --project PATH` creates a missing directory and its parents after
 input and Codex preflight. `init --install-only` also allows an empty new project.
@@ -60,7 +60,7 @@ harnex doctor --project /path/to/project
   and generated files from the same revision. Preserve local edits and rerun
   diagnostics. Never recreate ownership by recording new hashes.
 
-If the project must be rebuilt, **v0.37.0-beta source** provides a terminal-only
+If the project must be rebuilt, **HarnEX v0.37.0-beta or later** provides a terminal-only
 preview for one active root instruction file with a recognizable HarnEX block.
 It requires an absent manifest, no remaining project router files and no pending
 transaction. Run the following from the project root.
@@ -100,7 +100,7 @@ the components or that hooks ran.
 
 Generated procedures use project-relative references. `.harness/context.json`
 records up to 16 observed root paths and host-specific sandbox checks separately
-from the manifest. Configuration records it; the registered Linux `codex` entry point
+from the manifest. Configuration records it; the registered `codex` entry point
 refreshes existing context on interactive launch, including from a subdirectory.
 If it finds leftover instructions or router files without a manifest, it warns
 and leaves the context alone. The conversation can still open.
@@ -149,7 +149,7 @@ ask Codex to re-read the project instructions; use a fresh conversation when a
 new native component is unavailable. No automatic user turn is inserted to do this.
 
 Strong integrity and compatibility checks run in `init/config/status/doctor`.
-The Linux `codex` integration checks tool updates and Auto capabilities before launch, without
+The managed `codex` integration checks tool updates and Auto capabilities before launch, without
 validating or regenerating project artifacts. Generated instructions
 require reporting detected managed corruption, preserving the manifest and
 consulting `doctor`; ordinary source drift requires a current source read.

@@ -147,6 +147,43 @@ class EvaluationContentBindingTests(unittest.TestCase):
         self.assertIn('baseline-configuration-content-unavailable', result['isolationGaps'])
         self.assertFalse(self.eligibility([result], plan).attribution_basis_ids)
 
+    def test_partial_or_masked_activation_cannot_be_attributed_to_a_complete_bundle(self):
+        """Require a consistent pointer, router and transaction state for attribution."""
+        known = self.generate()
+        pointer = self.root / 'AGENTS.md'
+        original = pointer.read_bytes()
+        pointer.write_bytes(b'Existing user instructions\n' + original)
+        self.assertEqual(self.bundle(self.snapshot()), self.bundle(known))
+        pointer.write_bytes(original.replace(b'$project-harness', b'$changed'))
+        self.assertEqual(self.bundle(self.snapshot())['state'], 'unavailable')
+        pointer.unlink()
+        self.assertEqual(self.bundle(self.snapshot())['state'], 'unavailable')
+        pointer.write_bytes(original)
+        for relative in ('AGENTS.override.md', '.harness/transaction.json'):
+            with self.subTest(relative=relative):
+                path = self.root / relative
+                path.write_text('{}')
+                self.assertEqual(self.bundle(self.snapshot())['state'], 'unavailable')
+                path.unlink()
+        path = self.root / '.harness/manifest.json'
+        manifest = json.loads(path.read_text())
+        manifest['topology']['skills'] = []
+        path.write_text(json.dumps(manifest))
+        self.assertEqual(self.bundle(self.snapshot())['state'], 'unavailable')
+
+    def test_explicit_skill_is_measurable_without_a_managed_pointer(self):
+        """Keep legacy explicit activation eligible when its ownership is coherent."""
+        self.generate()
+        path = self.root / '.harness/manifest.json'
+        manifest = json.loads(path.read_text())
+        manifest['workspace']['instructionMode'] = 'explicit-skill'
+        manifest['instructionFile'] = None
+        manifest['managedFiles'] = [item for item in manifest['managedFiles'] if item['kind'] != 'managed-block']
+        path.write_text(json.dumps(manifest))
+        self.assertEqual(self.bundle(self.snapshot())['state'], 'unavailable')
+        (self.root / 'AGENTS.md').write_text('User instructions')
+        self.assertEqual(self.bundle(self.snapshot())['state'], 'measured')
+
     def test_missing_modified_unreadable_or_oversized_content_is_not_an_empty_bundle(self):
         known = self.generate()
         plan = self.plan(known)

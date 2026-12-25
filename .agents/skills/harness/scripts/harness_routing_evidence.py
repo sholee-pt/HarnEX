@@ -7,6 +7,7 @@ import math
 import os
 import re
 from statistics import NormalDist, mean, stdev
+import sys
 import time
 
 from harness_maintenance import checked
@@ -25,7 +26,7 @@ def identifier(value):
 
 
 def number(value):
-    return type(value) in (int, float) and math.isfinite(value) and value >= 0
+    return type(value) in (int, float) and 0 <= value <= sys.float_info.max
 
 
 def digest(value):
@@ -91,14 +92,18 @@ class RoutingEvidence:
         path = self.location()
         if path is None or not path.exists():
             return defaults()
+        if not path.is_file():
+            raise ValueError('Adaptive routing evidence must be a regular file')
         with path.open('rb') as stream:
             content = stream.read(MAX_BYTES + 1)
         if len(content) > MAX_BYTES:
             raise ValueError('Adaptive routing evidence exceeds its limit')
         value = json.loads(content)
-        if isinstance(value, dict) and value.get('schema') == 1 and set(value) == set(defaults()) - {'pending'}:
+        if not isinstance(value, dict) or type(value.get('schema')) is not int:
+            raise ValueError('Invalid adaptive routing state; preserve it for inspection')
+        if value['schema'] == 1 and set(value) == set(defaults()) - {'pending'}:
             value.update(schema=2, pending={})
-        if (not isinstance(value, dict) or set(value) != set(defaults()) or value['schema'] != 2
+        if (set(value) != set(defaults()) or value['schema'] != 2
                 or type(value['enabled']) is not bool or not isinstance(value['samples'], dict) or len(value['samples']) > MAX_SAMPLES
                 or not isinstance(value['pending'], dict) or len(value['pending']) > MAX_SAMPLES):
             raise ValueError('Invalid adaptive routing state; preserve it for inspection')
@@ -109,6 +114,7 @@ class RoutingEvidence:
                     or any(not isinstance(item[name], str) or not re.fullmatch(r'[0-9a-f]{64}', item[name]) for name in ('context', 'pair'))
                     or not number(item['at']) or not number(item['milliseconds'])
                     or item['tokens'] is not None and (type(item['tokens']) is not int or not 0 <= item['tokens'] <= 10**12)
+                    or not all(isinstance(item[name], str) for name in ('outcome', 'source', 'cause'))
                     or item['outcome'] not in OUTCOMES or item['source'] not in {'runtime', 'verification', 'user-reported'}
                     or item['cause'] not in {'unknown', 'inference', 'environment'}):
                 raise ValueError('Invalid routing observation')
@@ -119,6 +125,7 @@ class RoutingEvidence:
             if (not isinstance(key, str) or not re.fullmatch(r'work-item:[0-9a-f]{32}', key)
                     or key in value['samples'] or not isinstance(item, dict)
                     or set(item) != {'at', 'outcome', 'source', 'cause'} or not number(item['at'])
+                    or not all(isinstance(item[name], str) for name in ('outcome', 'source', 'cause'))
                     or item['outcome'] not in OUTCOMES or item['source'] not in {'runtime', 'verification', 'user-reported'}
                     or item['cause'] not in {'unknown', 'inference', 'environment'}
                     or item['outcome'] == 'verified' and item['source'] != 'verification'
@@ -222,7 +229,8 @@ class RoutingEvidence:
             return {'recorded': True, 'reference': reference}
 
     def feedback(self, reference, outcome, source, cause='unknown'):
-        if (outcome not in OUTCOMES or source not in {'verification', 'user-reported'}
+        if (not all(isinstance(value, str) for value in (outcome, source, cause))
+                or outcome not in OUTCOMES or source not in {'verification', 'user-reported'}
                 or cause not in {'unknown', 'inference', 'environment'}
                 or outcome == 'verified' and source != 'verification'
                 or outcome == 'user-accepted' and source != 'user-reported'):

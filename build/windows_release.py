@@ -15,6 +15,7 @@ import zipfile
 if __package__ in (None, ''):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from harness_cli import native_package
+from harness_cli.release_updates import requires_windows_native
 from harness_cli.versions import VERSION_RE
 from build.release_publish import tag_commit
 
@@ -58,7 +59,6 @@ def prepare(dist, published, commit):
         raise ValueError('The Linux native release is not complete')
     windows = f'harness-codex-{version}-windows.zip'
     bootstrap = 'install_harnex.ps1'
-    native = f'harness-codex-ui-{version}-windows-x86_64.tar.gz'
     additions = {}
     for name, field in ((windows, 'windowsSha256'), (bootstrap, 'windowsBootstrapSha256')):
         actual = digest(dist / name)
@@ -72,20 +72,22 @@ def prepare(dist, published, commit):
         names = archive.namelist()
         if len(names) != len(set(names)) or set(names) != set(expected) or any(archive.read(name) != expected[name] for name in names):
             raise ValueError('Windows archive payload differs from the verified Linux source')
-    with tempfile.TemporaryDirectory(prefix='harness-windows-package-') as temporary:
-        root = Path(temporary) / 'native'
-        native_package.extract(dist / native, root)
-        metadata = native_package.verify(root, version, 'windows-x86_64')
-        if metadata.get('harnessSourceCommit') != commit:
-            raise ValueError('Windows native executable was built from another source commit')
-    native_record = native_package.fingerprint(dist / native)
-    additions[native] = native_record['sha256']
+    merged = {**original, 'platforms': ['linux', 'windows'], 'windowsArtifact': windows,
+              'windowsSha256': additions[windows], 'windowsBootstrapSha256': additions[bootstrap]}
+    if requires_windows_native(version):
+        native = f'harness-codex-ui-{version}-windows-x86_64.tar.gz'
+        with tempfile.TemporaryDirectory(prefix='harness-windows-package-') as temporary:
+            root = Path(temporary) / 'native'
+            native_package.extract(dist / native, root)
+            metadata = native_package.verify(root, version, 'windows-x86_64')
+            if metadata.get('harnessSourceCommit') != commit:
+                raise ValueError('Windows native executable was built from another source commit')
+        native_record = native_package.fingerprint(dist / native)
+        additions[native] = native_record['sha256']
+        merged['nativeUi'] = {**original.get('nativeUi', {}), native: native_record}
     for name, value in additions.items():
         if name in old_sums and old_sums[name] != value:
             raise ValueError('An existing Windows asset has different bytes; replacement refused')
-    merged = {**original, 'platforms': ['linux', 'windows'], 'windowsArtifact': windows,
-              'windowsSha256': additions[windows], 'windowsBootstrapSha256': additions[bootstrap],
-              'nativeUi': {**original.get('nativeUi', {}), native: native_record}}
     sums = {**old_sums, **additions}
     return merged, sums, additions
 
@@ -95,7 +97,7 @@ def notes(body, version):
     if marker in body:
         return body
     body = body.replace('Windows releases remain paused.', 'Windows assets are available for this explicitly requested release only.')
-    return body.rstrip() + f'''
+    installation = f'''
 
 {marker}
 ### Windows installation (one-off verified supplement)
@@ -107,12 +109,23 @@ harnex --version
 ```
 
 Run under your normal PowerShell script policy. The installer prepares the isolated
-environment and user PATH. The ZIP contains the generator and CLI; the
-`harness-codex-ui-{version}-windows-x86_64.tar.gz` package contains the original
-Codex UI with Auto and its Windows helpers. SHA256SUMS and build.json cover both
-platforms from the same source commit. Windows installer, upgrade and native
-TUI/extension checks passed before these assets were added. This does not establish
-model quality or token savings. Graft automatic setup remains Linux-only.
+environment and user PATH. The ZIP contains the generator and CLI.
+'''
+    if requires_windows_native(version):
+        installation += f'This version uses the matching `harness-codex-ui-{version}-windows-x86_64.tar.gz` package.\n'
+    else:
+        installation += '''
+By default the installer fetches the official Windows Codex CLI separately.
+Launch `codex` and enter `/harnex/` to open project controls. Use
+`-NoCodexIntegration` to install only the HarnEX CLI.
+
+If your Windows updater predates v0.38.0-beta, run this release's PowerShell
+installer once with `-Existing reuse`. Earlier updaters require a versioned
+Codex package and may skip this release.
+'''
+    return body.rstrip() + installation + '''
+SHA256SUMS and build.json cover the HarnEX assets for both platforms from the
+same source commit. Graft automatic setup remains Linux-only.
 Future releases default to Linux unless Windows is explicitly requested again.
 '''
 
@@ -135,8 +148,13 @@ def publish(dist, commit, repository):
         raise ValueError('Release tag does not identify the selected published source')
     with tempfile.TemporaryDirectory(prefix='harness-windows-publish-') as temporary:
         root = Path(temporary)
-        gh('release', 'download', tag, '--repo', repository, '--dir', root, '--pattern', 'build.json', '--pattern', 'SHA256SUMS')
+        linux = f'harness-codex-{version}-linux.tar.gz'
+        gh('release', 'download', tag, '--repo', repository, '--dir', root, '--pattern', 'build.json', '--pattern', 'SHA256SUMS',
+           '--pattern', linux, '--pattern', 'install_harnex.sh')
         merged, sums, additions = prepare(dist, root, commit)
+        for name in (linux, 'install_harnex.sh'):
+            if not (root / name).is_file() or digest(root / name) != sums[name]:
+                raise ValueError('Published Linux asset is missing or differs from its checksum')
         existing = {item['name'] for item in release['assets']}
         # Verify partial/repeated publications before any further remote write.
         for name, expected in additions.items():
@@ -144,8 +162,11 @@ def publish(dist, commit, repository):
                 gh('release', 'download', tag, '--repo', repository, '--dir', root, '--pattern', name)
                 if digest(root / name) != expected:
                     raise ValueError('Existing Windows binary differs; it was preserved')
+        # Updaters discover Windows by the presence of all required assets.
+        # Publish the installer only after the archive and checksums agree.
+        installer = 'install_harnex.ps1'
         for name in additions:
-            if name not in existing:
+            if name != installer and name not in existing:
                 gh('release', 'upload', tag, dist / name, '--repo', repository)
         for name, data in (('build.json', json.dumps(merged, indent=2) + '\n'),
                            ('SHA256SUMS', ''.join(f'{value}  {name}\n' for name, value in sums.items()))):
@@ -153,6 +174,8 @@ def publish(dist, commit, repository):
             if path.read_text(encoding='utf-8') != data:
                 path.write_text(data, encoding='utf-8', newline='\n')
                 gh('release', 'upload', tag, path, '--repo', repository, '--clobber')
+        if installer not in existing:
+            gh('release', 'upload', tag, dist / installer, '--repo', repository)
         body = notes(release['body'], version)
         if body != release['body']:
             path = root / 'release-body.md'

@@ -118,7 +118,7 @@ class EntryUiTests(unittest.TestCase):
              mock.patch.object(entry, 'compatible', side_effect=failure) as compatible, \
              mock.patch.object(entry, 'choose', return_value=0), \
              mock.patch.object(auto_relay, 'run') as relay, \
-             mock.patch.object(entry.os, 'execve', side_effect=RuntimeError('native executed')) as execute:
+             mock.patch.object(entry, '_execute', side_effect=RuntimeError('native executed')) as execute:
             with self.assertRaisesRegex(RuntimeError, 'native executed'):
                 entry.main(args)
             relay.assert_not_called()

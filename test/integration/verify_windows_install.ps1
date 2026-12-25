@@ -1,5 +1,5 @@
 # Exact built Harness assets replace private release URLs; Miniforge downloads are real.
-param([Parameter(Mandatory=$true)][string]$Dist, [switch]$Cold, [string]$CondaExe)
+param([Parameter(Mandatory=$true)][string]$Dist, [switch]$Cold, [string]$CondaExe, [string]$Evidence)
 $ErrorActionPreference = 'Stop'
 if ($env:OS -ne 'Windows_NT') { throw 'Windows integration check only.' }
 if ($Cold -and $env:GITHUB_ACTIONS -ne 'true') { throw 'The real registry/cold check requires a disposable GitHub Actions runner.' }
@@ -11,7 +11,10 @@ $base = Join-Path ([IO.Path]::GetTempPath()) ('harness-windows-check-' + [guid]:
 [void][IO.Directory]::CreateDirectory($base)
 $binary = Join-Path $base 'command bin'
 $data = Join-Path $base 'tool data'
+$codexBin = Join-Path $data 'codex-bin'
+$codexCommand = Join-Path $codexBin 'codex.cmd'
 $originalPath = $env:Path
+$originalCodexHome = $env:CODEX_HOME
 $originalLabels = @($env:CONDA_PREFIX, $env:CONDA_DEFAULT_ENV, $env:CONDA_ENVS_PATH)
 # Preserve the pre-existing environment that a name-based cold create could
 # otherwise select. Check both metadata and the interpreter before and after.
@@ -53,6 +56,11 @@ function Get-ToolState {
     return $result
 }
 try {
+    if ($Cold) {
+        $env:CODEX_HOME = Join-Path $base 'codex home'
+        [void][IO.Directory]::CreateDirectory($env:CODEX_HOME)
+        if (-not $Evidence) { $Evidence = Join-Path $base 'windows-official-relay.json' }
+    }
     & ([scriptblock]::Create([IO.File]::ReadAllText($bootstrap))) @options
     foreach ($file in $externalConda.Keys) {
         if (-not (Test-Path -LiteralPath $file -PathType Leaf) -or
@@ -74,17 +82,24 @@ try {
     if ($Cold) {
         if (@($registered -split ';' | Where-Object { $_ -ieq $binary }).Count -ne 1) { throw 'User PATH entry missing or duplicated.' }
         if ((Get-Command harnex).Source -ine $command) { throw 'Current PowerShell command discovery failed.' }
-        $env:Path = "$binary;$env:SystemRoot\System32;$env:SystemRoot"
+        if (@($registered -split ';' | Where-Object { $_ -ieq $codexBin }).Count -ne 1) { throw 'Codex PATH entry missing or duplicated.' }
+        if ((Get-Command codex).Source -ine $codexCommand) { throw 'Current PowerShell official Codex discovery failed.' }
+        $env:Path = "$codexBin;$binary;$env:SystemRoot\System32;$env:SystemRoot"
         $child = & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -Command 'harnex --version'
         if ($LASTEXITCODE -ne 0 -or ($child -join [Environment]::NewLine).Trim() -cne $expectedVersion) { throw 'Fresh PowerShell command failed.' }
         $python = Join-Path $options.CondaHome 'envs\harness\python.exe'
         $active = Get-Content -LiteralPath (Join-Path $data 'active.json') -Raw | ConvertFrom-Json
         $releaseRoot = Join-Path $data ('releases\' + $active.releaseId)
+        & $python -B (Join-Path $PSScriptRoot 'verify_windows_relay.py') --data $data --output $Evidence
+        if ($LASTEXITCODE -ne 0) { throw 'Official Windows Codex and Auto relay check failed.' }
+        $official = Get-Content -LiteralPath $Evidence -Raw | ConvertFrom-Json
+        $childCodex = & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -Command 'codex --version'
+        if ($LASTEXITCODE -ne 0 -or ($childCodex -join '').Trim() -cne ('codex-cli ' + $official.codex)) { throw 'Fresh PowerShell Codex command failed.' }
         # No system/Conda Git on PATH: validate the bundled Git fallback in a real child.
         $probe = "import sys; sys.path.insert(0, sys.argv[1]); from harness_cli.distribution import _git; print(_git(['--version'], timeout=15).stdout.decode())"
         & $python -B -c $probe $releaseRoot
         if ($LASTEXITCODE -ne 0) { throw 'Bundled Git fallback failed.' }
-    } elseif ($registered -cne $oldPath) { throw '-NoModifyPath changed the user registry.' }
+    } elseif ($registered -cne $oldPath -or (Test-Path -LiteralPath $codexCommand)) { throw '-NoModifyPath changed PATH or registered Codex.' }
     $before = Get-ToolState
     & ([scriptblock]::Create([IO.File]::ReadAllText($bootstrap))) @options
     $after = Get-ToolState
@@ -96,7 +111,9 @@ try {
     & $command init --project $project --dry-run
     if ($LASTEXITCODE -ne 0 -or @(Get-ChildItem -LiteralPath $project -Force).Count) { throw 'Init dry-run wrote project data.' }
     if ($Cold) {
-        if ($null -eq $oldPath) { $registry.DeleteValue('Path', $false) } else { $registry.SetValue('Path', $oldPath, $oldKind) }
+        # Simulate losing only the tool registration. Preserve the independent Codex entry for uninstall.
+        $withoutTool = @($registered -split ';' | Where-Object { $_ -ine $binary }) -join ';'
+        $registry.SetValue('Path', $withoutTool, $registry.GetValueKind('Path'))
         & $command init --project $project --install-only
         if ($LASTEXITCODE -ne 0) { throw 'Installed init failed.' }
         $restored = $registry.GetValue('Path', $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
@@ -164,18 +181,19 @@ raise SystemExit(result.returncode)
     foreach ($file in $externalConda.Keys) {
         if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -cne $externalConda[$file]) { throw 'Uninstall changed pre-existing Conda files.' }
     }
-    if (@($registry.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames) -split ';' | Where-Object { $_ -ieq $binary }).Count) { throw 'Uninstall left the dedicated bin directory in user PATH.' }
+    if (@($registry.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames) -split ';' | Where-Object { $_ -ieq $binary -or $_ -ieq $codexBin }).Count) { throw 'Uninstall left a dedicated bin directory in user PATH.' }
     @{verified=$true; platform='Windows'; powershell=$PSVersionTable.PSVersion.ToString(); cold=[bool]$Cold;
       harnessTransport='exact local release assets'; miniforgeTransport=$(if ($Cold) {'real official HTTPS download'} else {'existing Conda'});
       version=$version; repeatBytesAndMtime=$true; callerEnvironmentPreserved=$true; projectDryRun=$true;
       realUserPathTest=[bool]$Cold; installedCliUninstall=$true; uninstallTerminalDetection='adapted for noninteractive CI';
       uninstallConfirmationTransport='Python subprocess byte pipe; input() answer observed unchanged';
       uninstallKeptProjectAndReusedConda=$true; ownedRuntimeRemoved=[bool]$Cold; existingCondaFilesPreserved=$externalConda.Count;
-      nativeCodexExecuted=$false; evidenceDirectory=$base} | ConvertTo-Json
+      nativeCodexExecuted=[bool]$Cold; officialAutoRelay=[bool]$Cold; modelTurn=$false; evidenceDirectory=$base} | ConvertTo-Json
 } finally {
     if ($Cold) {
         if ($null -eq $oldPath) { $registry.DeleteValue('Path', $false) } else { $registry.SetValue('Path', $oldPath, $oldKind) }
     }
     $registry.Dispose()
     $env:Path = $originalPath
+    $env:CODEX_HOME = $originalCodexHome
 }

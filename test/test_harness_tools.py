@@ -439,6 +439,32 @@ class StateTests(unittest.TestCase):
             modified = harness_state.status_report(root)
             self.assertEqual(modified["counts"], {"unchanged": 1, "modified": 1})
 
+    def test_legacy_state_writes_preserve_malformed_ownership_and_pending_transactions(self) -> None:
+        """Reject corrupt schemas, malformed entries and in-progress ownership changes."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / ".harness").mkdir()
+            self.write_manifest(root, schema_version=1)
+            path = root / ".harness/manifest.json"
+            original = json.loads(path.read_bytes())
+            for changes in ({"schemaVersion": True}, {"schemaVersion": []}, {"managedFiles": [None]}, {"managedFiles": None}):
+                with self.subTest(changes=changes):
+                    path.write_text(json.dumps({**original, **changes}), encoding="utf-8")
+                    before = path.read_bytes()
+                    with self.assertRaises(harness_state.StateError):
+                        harness_state.migrate_manifest(root)
+                    with self.assertRaises(harness_state.StateError):
+                        harness_state.status_report(root)
+                    with self.assertRaises(harness_state.StateError):
+                        harness_state.record_manifest(root, ["pyproject.toml"], [])
+                    self.assertEqual(path.read_bytes(), before)
+            path.write_text(json.dumps(original), encoding="utf-8")
+            before = path.read_bytes()
+            (root / ".harness/transaction.json").write_text('{"state":"prepared"}', encoding="utf-8")
+            with self.assertRaisesRegex(harness_state.StateError, "transaction"):
+                harness_state.record_manifest(root, ["pyproject.toml"], [])
+            self.assertEqual(path.read_bytes(), before)
+
     def test_schema_v1_migration_preserves_clean_hashes(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
