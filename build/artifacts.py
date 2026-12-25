@@ -78,6 +78,10 @@ def write_artifacts(output: Path, version: str, commit: str | None,
                       windowsBootstrapSha256=windows_bootstrap_digest)
     with (output / "SHA256SUMS").open("x", encoding="utf-8", newline="\n") as stream:
         stream.write(sums)
+    # Keep local paths in the caller's result and publish portable asset names.
+    published = {**report, "artifact": artifact.name}
+    if platform == 'both':
+        published["windowsArtifact"] = windows.name
     with (output / "build.json").open("x", encoding="utf-8", newline="\n") as stream:
-        stream.write(json.dumps(report, indent=2) + "\n")
+        stream.write(json.dumps(published, indent=2) + "\n")
     return report

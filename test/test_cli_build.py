@@ -161,6 +161,10 @@ class ReleaseBuildTests(unittest.TestCase):
         self.assertEqual(Path(first["artifact"]).read_bytes(), Path(second["artifact"]).read_bytes())
         self.assertEqual(first["sha256"], second["sha256"])
         self.assertEqual(Path(first['windowsArtifact']).read_bytes(), Path(second['windowsArtifact']).read_bytes())
+        published = (self.output / 'build.json').read_bytes()
+        self.assertEqual(published, (self.base / 'another output/build.json').read_bytes())
+        for key in ('artifact', 'windowsArtifact'):
+            self.assertEqual(json.loads(published)[key], Path(first[key]).name)
         self.assertEqual(Path(first["artifact"]).read_bytes()[4:8], b"\0\0\0\0")
 
     def test_default_linux_release_contains_only_declared_assets_and_checksums(self):
@@ -174,6 +178,7 @@ class ReleaseBuildTests(unittest.TestCase):
         for name, digest in sums.items():
             self.assertEqual(digest, hashlib.sha256((self.output / name).read_bytes()).hexdigest())
         repeated = build_release.build(self.root, self.base / 'linux repeated')
+        self.assertEqual((self.output / 'build.json').read_bytes(), (self.base / 'linux repeated/build.json').read_bytes())
         self.assertEqual(Path(report['artifact']).read_bytes(), Path(repeated['artifact']).read_bytes())
         with self.assertRaisesRegex(ValueError, 'platform'):
             build_release.build(self.root, self.base / 'invalid', platform='unknown')
